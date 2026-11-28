@@ -5,8 +5,8 @@ plugins {
 }
 
 // Version de l'appli : à augmenter à chaque nouvelle APK (versionCode +1).
-val appVersionCode = 20
-val appVersionName = "1.7.0"
+val appVersionCode = 21
+val appVersionName = "1.8.0"
 
 android {
     namespace = "fr.proximo.app"
@@ -19,6 +19,8 @@ android {
         versionCode = appVersionCode
         versionName = appVersionName
         vectorDrawables { useSupportLibrary = true }
+        // Lecteur VLC : seulement les processeurs des téléphones (ARM 64 et 32 bits), pas ceux des émulateurs.
+        ndk { abiFilters += setOf("arm64-v8a", "armeabi-v7a") }
     }
 
     buildTypes {
@@ -35,6 +37,8 @@ android {
     buildFeatures { compose = true; buildConfig = true }
     packaging {
         resources.excludes += setOf("META-INF/{AL2.0,LGPL2.1}", "META-INF/versions/9/OSGI-INF/MANIFEST.MF")
+        // Bibliothèques du lecteur VLC compressées dans l'APK (sinon l'APK doublerait de poids).
+        jniLibs.useLegacyPackaging = true
     }
 }
 
@@ -57,4 +61,6 @@ dependencies {
     implementation("com.journeyapps:zxing-android-embedded:4.3.0") { isTransitive = false }
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
+    // Moteur de VLC (LGPL 2.1) : lit tous les formats vidéo et audio, et les sous-titres.
+    implementation("org.videolan.android:libvlc-all:3.7.2") { exclude(group = "org.jetbrains.kotlin"); exclude(group = "androidx.legacy") }
 }

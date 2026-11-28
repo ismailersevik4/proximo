@@ -104,6 +104,7 @@ fun SettingsScreen(onBack: () -> Unit) {
             }
             Spacer(Modifier.height(24.dp))
             Text("Proximo — conçu et développé par Ismail Ersevik", color = Px.Muted, fontSize = 12.sp, modifier = Modifier.fillMaxWidth(), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            Text("Lecteur vidéo : moteur VLC (libVLC, VideoLAN, licence LGPL 2.1)", color = Px.Muted, fontSize = 11.sp, modifier = Modifier.fillMaxWidth().padding(top = 4.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
         }
     }
 }

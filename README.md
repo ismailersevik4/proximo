@@ -4,7 +4,7 @@ Messagerie Android **sans Internet** : les téléphones se parlent directement e
 
 Conçu et développé par **Ismail Ersevik**.
 
-## Ce que fait l'appli (version 1.7.0, APK 20)
+## Ce que fait l'appli (version 1.8.0, APK 21)
 
 - **Radar** : les téléphones Proximo à portée, avec distance approximative, ceux déjà en contact et les inconnus (« ? »).
 - **Contacts** : ajout depuis le radar, par QR code ou par code `PRX-XXXX-XXXX` (l'ajout se fait dès que les deux téléphones sont à portée).
@@ -28,7 +28,9 @@ Conçu et développé par **Ismail Ersevik**.
 - **Mises à jour** depuis l'appli : par Internet (Releases GitHub) ou **de téléphone à téléphone** par Wi-Fi direct, avec secours Bluetooth (lent, reprise automatique).
 - **Suppression** de messages et effacement de discussions (sur le téléphone seulement) ; les messages en transit sont gardés par les relais 14 jours (petits messages), 3 jours (photos), 24 h (vidéos), plafond 300 Mo ; 30 jours chez l'expéditeur. Date complète et mention « reçu le… » pour les messages arrivés en retard, fiche détail au toucher.
 - **Photos de profil** échangées entre téléphones, **notification vivante** (téléphones à portée, messages en attente).
-- **Bibliothèque** (1.7.0) : l'« Internet du quartier » sans Internet. Chacun ajoute ses fichiers (films, séries, musique, revues, livres, cours) pour tout le monde, pour ses contacts ou pour lui seul ; le catalogue passe de voisin en voisin, même en Bluetooth. Le fichier reste chez ceux qui l'ont : on le récupère par morceaux vérifiés chez les voisins à portée, en Wi-Fi direct (aussi en Bluetooth jusqu'à 15 Mo, par petites tranches pour laisser passer les messages), avec reprise et plusieurs sources à la fois. Lecture des vidéos et de la musique pendant la réception. Doublons réunis, place réservée réglable (10 Go par défaut).
+- **Bibliothèque** (1.7.0) : l'« Internet du quartier » sans Internet. Chacun ajoute ses fichiers (films, séries, musique, revues, livres, cours) pour tout le monde, pour ses contacts ou pour lui seul ; le catalogue passe de voisin en voisin, même en Bluetooth. Le fichier reste chez ceux qui l'ont : on le récupère par morceaux vérifiés chez les voisins à portée, en Wi-Fi direct (aussi en Bluetooth jusqu'à 15 Mo, par petites tranches pour laisser passer les messages), avec reprise et plusieurs sources à la fois. Doublons réunis, place réservée réglable (10 Go par défaut).
+- **Lecteur VLC** (1.8.0) : le moteur de VLC (libVLC, licence LGPL 2.1) lit tous les formats (MKV, AVI, MP4, AC3, DTS…), même pendant la réception (un petit serveur local, sur le téléphone seulement, attend les morceaux qui manquent). Pistes audio, format de l'image, avance/recul de 10 s.
+- **Sous-titres** : pistes de la vidéo, fichiers ajoutés depuis le téléphone (SRT, ASS, SSA, VTT, SUB, ou un .zip de site de sous-titres), remis en UTF-8 (accents et lettres turques corrects), recherche sur Internet, décalage ±0,5 s, et partage des sous-titres avec la vidéo pour les voisins.
 - **Modération de la Bibliothèque** : signalements ; le super admin (clé unique, importée sur son téléphone) nomme et retire des modérateurs ; lui et eux masquent un fichier (les copies reçues sont effacées partout) ou bloquent un auteur pour tout le réseau. Toutes les décisions sont signées et circulent comme le reste.
 - Modes **Normal / Priorité portée / Priorité batterie** (en batterie, le téléphone peut dormir quand personne n'est à portée).
 

@@ -59,6 +59,8 @@ class Library(private val ctx: Context, private val core: MeshCore) {
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     private val gossipDispatcher = Dispatchers.IO.limitedParallelism(1)
     private val dir = File(ctx.filesDir, "library").also { it.mkdirs() }
+    /** Serveur local qui donne les fichiers au lecteur VLC, même pendant la réception. */
+    val stream = LocalStream(this)
 
     /** Réceptions en cours : identifiant du contenu -> progression. */
     val progress = MutableStateFlow<Map<String, LibProgress>>(emptyMap())
@@ -81,6 +83,7 @@ class Library(private val ctx: Context, private val core: MeshCore) {
     }
     fun stop() {
         try { scope.cancel() } catch (_: Exception) {}
+        try { stream.stop() } catch (_: Exception) {}
         for (d in active.values) try { synchronized(d) { db.saveBits(d.item.cid, d.bits); d.raf.close() } } catch (_: Exception) {}
         active.clear()
     }
@@ -148,12 +151,38 @@ class Library(private val ctx: Context, private val core: MeshCore) {
         val m = mod()
         val locals = db.locals().associateBy { it.cid }
         val contacts = msgDb.acceptedContacts().map { it.id }.toSet()
-        val byCid = allItems().filter { !m.isBanned(it.author) && (it.scope == LibScope.ALL || it.author == me.id || (it.scope == LibScope.CONTACTS && it.author in contacts)) }.groupBy { it.cid }
+        val byCid = allItems().filter { it.forCid == null && visible(it, m, contacts) }.groupBy { it.cid }
         val linked = core.connectedPeerIds()
         return byCid.filterKeys { !m.isHidden(it) }.map { (cid, l) ->
             val first = l.minBy { it.time }
             LibEntry(first, locals[cid], sourcesFor(cid, linked).size, l.filter { it.recordId != first.recordId }.map { it.authorName }.distinct())
         }.sortedByDescending { it.item.time }
+    }
+
+    private fun visible(it: LibItem, m: ModState, contacts: Set<String>) =
+        !m.isBanned(it.author) && (it.scope == LibScope.ALL || it.author == me.id || (it.scope == LibScope.CONTACTS && it.author in contacts))
+
+    /** Sous-titres connus pour une vidéo (sur le téléphone ou chez les voisins). */
+    fun subtitlesFor(videoCid: String): List<LibEntry> {
+        val m = mod()
+        val locals = db.locals().associateBy { it.cid }
+        val contacts = msgDb.acceptedContacts().map { it.id }.toSet()
+        val linked = core.connectedPeerIds()
+        return allItems().filter { it.forCid == videoCid && visible(it, m, contacts) && !m.isHidden(it.cid) }.groupBy { it.cid }
+            .map { (cid, l) -> val f = l.minBy { it.time }; LibEntry(f, locals[cid], sourcesFor(cid, linked).size, emptyList()) }
+            .sortedBy { it.item.lang.lowercase() }
+    }
+    /** Fichier de sous-titres reçu (ou à moi) prêt à donner au lecteur. */
+    fun subtitleFile(cid: String): File? {
+        val l = db.local(cid) ?: return null
+        if (l.own) {
+            // Mon fichier d'origine : copié une fois dans l'appli (le lecteur lit un vrai fichier).
+            val item = itemFor(cid) ?: return null
+            val f = File(dir, "$cid.${item.ext}")
+            if (!f.exists()) try { ctx.contentResolver.openInputStream(Uri.parse(l.uri))?.use { i -> f.outputStream().use { o -> i.copyTo(o) } } } catch (e: Exception) { return null }
+            return f
+        }
+        return if (l.complete) l.path?.let { File(it) } else null
     }
 
     /** Place prise par les fichiers reçus (mes propres fichiers partagés ne comptent pas). */
@@ -166,7 +195,7 @@ class Library(private val ctx: Context, private val core: MeshCore) {
      * Le fichier n'est pas recopié : il est lu là où il est quand un voisin le demande.
      * Rend un message pour l'écran.
      */
-    suspend fun add(uri: Uri, title: String, cat: String, desc: String, sc: String): String {
+    suspend fun add(uri: Uri, title: String, cat: String, desc: String, sc: String, forCid: String? = null, lang: String = ""): String {
         try { ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
         var size = -1L; var name = "fichier"
         try {
@@ -175,8 +204,10 @@ class Library(private val ctx: Context, private val core: MeshCore) {
             }
         } catch (_: Exception) {}
         if (size <= 0) size = try { ctx.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L } catch (e: Exception) { -1L }
+        if (name == "fichier") uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }?.let { name = it }
         if (size <= 0) return "Fichier illisible"
         if (size > MAX_FILE_BYTES) return "Fichier trop gros (8 Go au maximum)"
+        if (forCid != null && size > SUB_MAX_BYTES) return "Fichier de sous-titres trop gros (2 Mo au maximum)"
         val mime = ctx.contentResolver.getType(uri) ?: "application/octet-stream"
         val p = if (size <= 1_073_741_824L) 262_144 else 1_048_576
         val np = ((size + p - 1) / p).toInt()
@@ -217,21 +248,23 @@ class Library(private val ctx: Context, private val core: MeshCore) {
                 else -> "Ce fichier existe déjà dans la Bibliothèque (partagé par ${existing.authorName}) : ton téléphone le partage aussi maintenant."
             }
         }
-        val thumb = try { Thumbs.make(ctx, uri, mime) } catch (e: Exception) { null }
+        val thumb = if (forCid != null) null else try { Thumbs.make(ctx, uri, mime) } catch (e: Exception) { null }
         val data = JSONObject().put("cid", cid).put("n", shortTitle).put("c", cat).put("s", size).put("p", p).put("np", np).put("m", mime)
             .put("f", name.take(120)).put("ds", desc.trim().take(600)).put("a", me.id).put("an", me.name).put("t", System.currentTimeMillis()).put("sc", sc)
         if (thumb != null) data.put("th", B64.enc(thumb))
+        if (forCid != null) data.put("for", forCid).put("lg", lang.trim().take(30))
         val rec = LibRecords.make("item", data, me.sigPriv, me.sigPub)
         db.saveRecord(rec)
         if (sc != LibScope.PRIVATE) spread(listOf(rec), except = null)
         announceHaveSoon()
+        if (forCid != null) return "Sous-titres partagés avec la vidéo"
         return when (sc) { LibScope.PRIVATE -> "Ajouté à ta bibliothèque (privé)"; LibScope.CONTACTS -> "Partagé avec tes contacts"; else -> "Partagé avec tout le monde" }
     }
 
     /** Ajout lancé en tâche de fond de la Bibliothèque : il continue même si on quitte l'écran ; le résultat s'affiche en bandeau. */
-    fun startAdd(uri: Uri, title: String, cat: String, desc: String, sc: String) {
+    fun startAdd(uri: Uri, title: String, cat: String, desc: String, sc: String, forCid: String? = null, lang: String = "") {
         scope.launch {
-            val m = try { add(uri, title, cat, desc, sc) } catch (e: Exception) { Log.w(tag, "ajout", e); "Ajout impossible : ${e.message}" }
+            val m = try { add(uri, title, cat, desc, sc, forCid, lang) } catch (e: Exception) { Log.w(tag, "ajout", e); "Ajout impossible : ${e.message}" }
             fr.proximo.app.mesh.MeshService.instance?.messenger?.event(m)
         }
     }
@@ -794,6 +827,7 @@ class Library(private val ctx: Context, private val core: MeshCore) {
         /** Au-delà, un fichier ne passe qu'en Wi-Fi direct (le Bluetooth serait beaucoup trop lent). */
         const val BLE_MAX_BYTES = 15_000_000L
         const val MAX_FILE_BYTES = 8_000_000_000L
+        const val SUB_MAX_BYTES = 2_000_000L
         /** Taille d'une tranche de morceau en Bluetooth. */
         const val SLICE = 24_576
         /** Fiches par part de sommaire. */

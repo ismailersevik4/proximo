@@ -317,6 +317,11 @@ fun LibraryDetail(cid: String, onBack: () -> Unit, onPlay: (String) -> Unit) {
                 }
             }
             if (it.desc.isNotBlank()) { Spacer(Modifier.height(12.dp)); Text(it.desc, color = Color(0xFFCBD5E1), fontSize = 14.sp) }
+            if (it.isVideo) {
+                val subs by libState(0) { l -> l.subtitlesFor(cid).size }
+                Spacer(Modifier.height(8.dp))
+                Text(if (subs > 0) "💬 $subs sous-titre(s) partagé(s) avec cette vidéo : choisis-les dans le lecteur (bouton CC)" else "💬 Sous-titres : ajoute-les depuis le lecteur (bouton CC)", color = Px.Muted, fontSize = 12.sp)
+            }
             Spacer(Modifier.height(14.dp))
             val (status, color) = statusText(e, p)
             Text(status, color = color, fontSize = 14.sp, fontWeight = FontWeight.Bold)

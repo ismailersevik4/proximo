@@ -9,8 +9,11 @@ import org.json.JSONObject
 /** Catégories de la Bibliothèque (code court -> libellé). */
 object LibCat {
     val ALL = listOf("film" to "Films", "serie" to "Séries", "musique" to "Musique", "revue" to "Revues", "livre" to "Livres", "cours" to "Cours", "autre" to "Autres")
-    fun label(c: String): String = ALL.firstOrNull { it.first == c }?.second ?: "Autres"
-    fun emoji(c: String): String = when (c) { "film" -> "🎬"; "serie" -> "📺"; "musique" -> "🎵"; "revue" -> "📰"; "livre" -> "📚"; "cours" -> "🎓"; else -> "📁" }
+    /** Sous-titres d'un film ou d'un épisode : rangés sous la vidéo, pas dans la liste principale. */
+    const val SUB = "soustitre"
+    fun label(c: String): String = if (c == SUB) "Sous-titres" else ALL.firstOrNull { it.first == c }?.second ?: "Autres"
+    fun emoji(c: String): String = when (c) {
+        SUB -> "💬" "film" -> "🎬"; "serie" -> "📺"; "musique" -> "🎵"; "revue" -> "📰"; "livre" -> "📚"; "cours" -> "🎓"; else -> "📁" }
     /** Catégorie devinée d'après le type du fichier (modifiable avant de partager). */
     fun guess(mime: String?, name: String): String {
         val m = mime ?: ""; val n = name.lowercase()
@@ -53,6 +56,10 @@ data class LibItem(
     val time: Long,
     val scope: String,
     val thumb: ByteArray?,
+    /** Sous-titres : identifiant de la vidéo qu'ils accompagnent (null pour un fichier normal). */
+    val forCid: String? = null,
+    /** Langue des sous-titres (« Français », « Türkçe »…). */
+    val lang: String = "",
 ) {
     val isVideo get() = mime.startsWith("video/")
     val isAudio get() = mime.startsWith("audio/")
@@ -97,7 +104,9 @@ object LibRecords {
             val ok = pub.size == 32 && sig.size == 64 && t > 0 && t < now + 24 * 3600_000L && Crypto.verify(pub, signedBytes(kind, d), sig) && when (kind) {
                 "item" -> data.optString("a") == signer && HEX32.matches(data.optString("cid")) && data.optLong("s") > 0 && data.optInt("np") > 0 &&
                     data.optInt("p") in 16_384..4_194_304 && data.optInt("np").toLong() == (data.optLong("s") + data.optInt("p") - 1) / data.optInt("p") &&
-                    data.optString("n").isNotBlank() && data.optString("n").length <= 120 && data.optString("ds").length <= 600 && data.optString("sc", LibScope.ALL) != LibScope.PRIVATE
+                    data.optString("n").isNotBlank() && data.optString("n").length <= 120 && data.optString("ds").length <= 600 && data.optString("sc", LibScope.ALL) != LibScope.PRIVATE &&
+                    // Sous-titres : rattachés à une vidéo, et petits.
+                    (!data.has("for") || (HEX32.matches(data.optString("for")) && data.optLong("s") <= Library.SUB_MAX_BYTES))
                 "rep" -> data.optString("by") == signer && HEX32.matches(data.optString("c")) && data.optString("r").length <= 200
                 "mod" -> data.optString("by") == signer && data.optString("a") in ACTIONS && data.optString("s").isNotBlank() &&
                     (data.optString("a") !in ADMIN_ONLY || pub.contentEquals(ADMIN_PUB)) &&
@@ -115,7 +124,8 @@ object LibRecords {
         val d = data(r)
         LibItem(r.id, d.getString("cid"), d.getString("n"), d.optString("c", "autre"), d.getLong("s"), d.getInt("p"), d.getInt("np"), d.optString("m", "application/octet-stream"),
             d.optString("f", "fichier"), d.optString("ds"), d.getString("a"), d.optString("an", "?"), d.getLong("t"), d.optString("sc", LibScope.ALL),
-            d.optString("th").takeIf { it.isNotBlank() }?.let { runCatching { B64.dec(it) }.getOrNull() })
+            d.optString("th").takeIf { it.isNotBlank() }?.let { runCatching { B64.dec(it) }.getOrNull() },
+            d.optString("for").takeIf { HEX32.matches(it) }, d.optString("lg").take(30))
     } catch (e: Exception) { null }
 
     val HEX32 = Regex("^[0-9a-f]{32}$")
