@@ -1,0 +1,834 @@
+package fr.proximo.app.library
+
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.util.Log
+import fr.proximo.app.core.B64
+import fr.proximo.app.core.Crypto
+import fr.proximo.app.core.Db
+import fr.proximo.app.core.Hex
+import fr.proximo.app.core.Identity
+import fr.proximo.app.core.Settings
+import fr.proximo.app.mesh.Frame
+import fr.proximo.app.mesh.MeshCore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.util.concurrent.ConcurrentHashMap
+
+/** Progression d'une réception pour l'écran. */
+data class LibProgress(val have: Int, val total: Int, val bytesPerSec: Long, val sources: Int, val note: String?)
+
+/** Une ligne de la Bibliothèque pour l'écran : le fichier, ce que j'en ai, et combien de voisins l'ont à portée. */
+data class LibEntry(val item: LibItem, val local: LibLocal?, val sources: Int, val alsoBy: List<String>)
+
+/**
+ * La Bibliothèque : un « Internet de quartier » sans Internet.
+ *  - Chacun ajoute ses fichiers (films, séries, musique, revues, livres, cours). Une fiche signée les décrit ;
+ *    les fiches passent de voisin en voisin (catalogue), même en Bluetooth.
+ *  - Le fichier lui-même reste chez ceux qui l'ont : on le récupère morceau par morceau chez les voisins à portée,
+ *    en Wi-Fi direct (et aussi en Bluetooth pour les petits fichiers), avec reprise et plusieurs sources à la fois.
+ *    Chaque morceau est vérifié avec son empreinte : un voisin ne peut pas glisser un faux morceau.
+ *  - Modération : le super admin (clé unique) nomme des modérateurs ; eux et lui masquent un fichier ou bloquent
+ *    un auteur pour tout le réseau. Leurs décisions signées circulent comme le reste.
+ */
+class Library(private val ctx: Context, private val core: MeshCore) {
+    private val tag = "ProximoBiblio"
+    val db = LibraryDb.get(ctx)
+    private val msgDb = Db.get(ctx)
+    private val me = Identity.get(ctx)
+    private val settings = Settings.get(ctx)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _, e -> Log.e(tag, "tâche de fond", e) })
+    /** Deux envois de morceaux à la fois au plus : la lecture du disque ne bloque pas le reste. */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val serveDispatcher = Dispatchers.IO.limitedParallelism(2)
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val gossipDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val dir = File(ctx.filesDir, "library").also { it.mkdirs() }
+
+    /** Réceptions en cours : identifiant du contenu -> progression. */
+    val progress = MutableStateFlow<Map<String, LibProgress>>(emptyMap())
+    /** Change quand la liste des voisins qui ont des fichiers change (pour l'écran). */
+    val availTick = MutableStateFlow(0L)
+    /** Ajout en cours (calcul des empreintes d'un gros fichier) : texte et pourcentage. */
+    val adding = MutableStateFlow<Pair<String, Int>?>(null)
+
+    fun start() {
+        scope.launch {
+            try { applyModeration(); resumeDownloads() } catch (e: Exception) { Log.e(tag, "démarrage", e) }
+            var n = 0
+            while (true) {
+                delay(400)
+                try { tickDownloads() } catch (e: Exception) { Log.e(tag, "réceptions", e) }
+                if (++n % 1500 == 0) try { db.purge(System.currentTimeMillis()) } catch (e: Exception) { Log.e(tag, "ménage", e) } // toutes les 10 min
+                if (n % 25 == 0) cleanAvailability()
+            }
+        }
+    }
+    fun stop() {
+        try { scope.cancel() } catch (_: Exception) {}
+        for (d in active.values) try { synchronized(d) { db.saveBits(d.item.cid, d.bits); d.raf.close() } } catch (_: Exception) {}
+        active.clear()
+    }
+
+    // =============== identité et modération ===============
+    private fun adminPriv(): ByteArray? = settings.adminKey?.let { k ->
+        try { val priv = B64.dec(k.removePrefix("PXADMIN1:").trim()); if (priv.size == 32 && Crypto.signingPublic(priv).contentEquals(LibRecords.ADMIN_PUB)) priv else null } catch (e: Exception) { null }
+    }
+    val isAdmin: Boolean get() = adminPriv() != null
+    /** Importe la clé du super admin (texte « PXADMIN1:… »). Rend false si ce n'est pas la bonne clé. */
+    fun importAdminKey(text: String): Boolean {
+        val t = text.trim()
+        val ok = try { val priv = B64.dec(t.removePrefix("PXADMIN1:").trim()); priv.size == 32 && Crypto.signingPublic(priv).contentEquals(LibRecords.ADMIN_PUB) } catch (e: Exception) { false }
+        if (ok) settings.adminKey = t
+        return ok
+    }
+    fun removeAdminKey() { settings.adminKey = null }
+
+    @Volatile private var modCache: ModState? = null
+    @Volatile private var modTick = -1L
+    /** État de la modération (recalculé seulement quand la base a changé). */
+    fun mod(): ModState {
+        val t = db.recordTick
+        modCache?.let { if (modTick == t) return it }
+        val s = ModState(db.records("mod"), db.records("rep"))
+        modCache = s; modTick = t
+        return s
+    }
+    fun canModerate(): Boolean = isAdmin || mod().isModerator(me.id)
+    /** Mes contacts acceptés (candidats au rôle de modérateur). */
+    fun contacts(): List<fr.proximo.app.core.Contact> = msgDb.acceptedContacts()
+
+    // =============== catalogue ===============
+    private val itemCache = ConcurrentHashMap<String, LibItem>()
+    @Volatile private var itemsList: List<LibItem> = emptyList()
+    @Volatile private var itemsByCid: Map<String, List<LibItem>> = emptyMap()
+    @Volatile private var itemsTick = -1L
+    /**
+     * Toutes les fiches de fichiers connues (y compris masquées), gardées en mémoire : seules les fiches nouvelles
+     * sont relues dans la base (une demande de morceau ne relit plus tout le catalogue).
+     */
+    @Synchronized fun allItems(): List<LibItem> {
+        val t = db.recordTick
+        if (t == itemsTick) return itemsList
+        val ids = db.heads().filter { it.kind == "item" }.map { it.id }
+        val keep = ids.toHashSet()
+        itemCache.keys.retainAll(keep)
+        val out = ArrayList<LibItem>(ids.size)
+        for (id in ids) {
+            val it = itemCache[id] ?: db.record(id)?.let { r -> LibRecords.item(r) }?.also { x -> itemCache[id] = x }
+            if (it != null) out.add(it)
+        }
+        itemsList = out; itemsByCid = out.groupBy { it.cid }; itemsTick = t
+        return out
+    }
+    private fun itemsOf(cid: String): List<LibItem> { allItems(); return itemsByCid[cid] ?: emptyList() }
+    /** La première fiche connue pour ce contenu. */
+    fun itemFor(cid: String): LibItem? = itemsOf(cid).minByOrNull { it.time }
+
+    /**
+     * Le catalogue affiché : une ligne par contenu (doublons réunis), sans les fichiers masqués ni ceux d'auteurs bloqués.
+     * Les fichiers « Mes contacts » ne sont visibles que si je suis en contact avec leur auteur (ou si c'est moi).
+     */
+    fun catalogue(): List<LibEntry> {
+        val m = mod()
+        val locals = db.locals().associateBy { it.cid }
+        val contacts = msgDb.acceptedContacts().map { it.id }.toSet()
+        val byCid = allItems().filter { !m.isBanned(it.author) && (it.scope == LibScope.ALL || it.author == me.id || (it.scope == LibScope.CONTACTS && it.author in contacts)) }.groupBy { it.cid }
+        val linked = core.connectedPeerIds()
+        return byCid.filterKeys { !m.isHidden(it) }.map { (cid, l) ->
+            val first = l.minBy { it.time }
+            LibEntry(first, locals[cid], sourcesFor(cid, linked).size, l.filter { it.recordId != first.recordId }.map { it.authorName }.distinct())
+        }.sortedByDescending { it.item.time }
+    }
+
+    /** Place prise par les fichiers reçus (mes propres fichiers partagés ne comptent pas). */
+    fun usedBytes(): Long = db.locals().filter { !it.own }.sumOf { it.size }
+    fun quotaBytes(): Long = settings.libraryQuotaGb.toLong() * 1_000_000_000L
+
+    // =============== ajout d'un fichier ===============
+    /**
+     * Ajoute un fichier de mon téléphone : calcul des empreintes (morceau par morceau), vignette, fiche signée.
+     * Le fichier n'est pas recopié : il est lu là où il est quand un voisin le demande.
+     * Rend un message pour l'écran.
+     */
+    suspend fun add(uri: Uri, title: String, cat: String, desc: String, sc: String): String {
+        try { ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
+        var size = -1L; var name = "fichier"
+        try {
+            ctx.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE, OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) { if (!c.isNull(0)) size = c.getLong(0); c.getString(1)?.let { name = it } }
+            }
+        } catch (_: Exception) {}
+        if (size <= 0) size = try { ctx.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L } catch (e: Exception) { -1L }
+        if (size <= 0) return "Fichier illisible"
+        if (size > MAX_FILE_BYTES) return "Fichier trop gros (8 Go au maximum)"
+        val mime = ctx.contentResolver.getType(uri) ?: "application/octet-stream"
+        val p = if (size <= 1_073_741_824L) 262_144 else 1_048_576
+        val np = ((size + p - 1) / p).toInt()
+        val hl = ByteArrayOutputStream(np * 32)
+        val shortTitle = title.trim().take(120).ifBlank { name }
+        try {
+            adding.value = shortTitle to 0
+            ctx.contentResolver.openInputStream(uri)?.use { inp ->
+                val buf = ByteArray(p)
+                var read = 0L
+                for (i in 0 until np) {
+                    val want = minOf(p.toLong(), size - read).toInt()
+                    var got = 0
+                    while (got < want) { val n = inp.read(buf, got, want - got); if (n < 0) break; got += n }
+                    if (got != want) return "Lecture du fichier interrompue"
+                    val md = java.security.MessageDigest.getInstance("SHA-256"); md.update(buf, 0, got)
+                    hl.write(md.digest())
+                    read += got
+                    if (i % 8 == 0) adding.value = shortTitle to (read * 100 / size).toInt()
+                }
+            } ?: return "Fichier illisible"
+        } catch (e: Exception) { Log.w(tag, "empreintes", e); return "Fichier illisible : ${e.message}" }
+        finally { adding.value = null }
+        val hashes = hl.toByteArray()
+        val cid = Hex.enc(Crypto.sha256(hashes).copyOfRange(0, 16))
+        File(dir, "$cid.hl").writeBytes(hashes)
+        val existingLocal = db.local(cid)
+        if (existingLocal?.own == true) return "Ce fichier est déjà dans ta bibliothèque"
+        // Ma copie reçue de ce fichier est remplacée par mon original (même contenu) : la place est libérée.
+        if (existingLocal != null) { active.remove(cid)?.let { d -> synchronized(d) { try { d.raf.close() } catch (_: Exception) {} } }; existingLocal.path?.let { File(it).delete() } }
+        db.saveLocal(LibLocal(cid, null, uri.toString(), size, np, ByteArray(0), true, System.currentTimeMillis(), false))
+        val existing = itemsOf(cid).filter { it.scope == LibScope.ALL || it.author == me.id }.minByOrNull { it.time }
+        if (existing != null) {
+            announceHaveSoon()
+            return when {
+                existing.author == me.id -> "Ce fichier est déjà dans ta bibliothèque"
+                sc == LibScope.PRIVATE -> "Ajouté. Ce fichier est déjà dans la Bibliothèque de tout le monde (partagé par ${existing.authorName})."
+                else -> "Ce fichier existe déjà dans la Bibliothèque (partagé par ${existing.authorName}) : ton téléphone le partage aussi maintenant."
+            }
+        }
+        val thumb = try { Thumbs.make(ctx, uri, mime) } catch (e: Exception) { null }
+        val data = JSONObject().put("cid", cid).put("n", shortTitle).put("c", cat).put("s", size).put("p", p).put("np", np).put("m", mime)
+            .put("f", name.take(120)).put("ds", desc.trim().take(600)).put("a", me.id).put("an", me.name).put("t", System.currentTimeMillis()).put("sc", sc)
+        if (thumb != null) data.put("th", B64.enc(thumb))
+        val rec = LibRecords.make("item", data, me.sigPriv, me.sigPub)
+        db.saveRecord(rec)
+        if (sc != LibScope.PRIVATE) spread(listOf(rec), except = null)
+        announceHaveSoon()
+        return when (sc) { LibScope.PRIVATE -> "Ajouté à ta bibliothèque (privé)"; LibScope.CONTACTS -> "Partagé avec tes contacts"; else -> "Partagé avec tout le monde" }
+    }
+
+    /** Ajout lancé en tâche de fond de la Bibliothèque : il continue même si on quitte l'écran ; le résultat s'affiche en bandeau. */
+    fun startAdd(uri: Uri, title: String, cat: String, desc: String, sc: String) {
+        scope.launch {
+            val m = try { add(uri, title, cat, desc, sc) } catch (e: Exception) { Log.w(tag, "ajout", e); "Ajout impossible : ${e.message}" }
+            fr.proximo.app.mesh.MeshService.instance?.messenger?.event(m)
+        }
+    }
+
+    /** Change la portée d'un de mes fichiers (nouvelle fiche signée, l'ancienne est retirée de chez moi). */
+    fun changeScope(cid: String, sc: String) {
+        val old = itemsOf(cid).firstOrNull { it.author == me.id } ?: return
+        if (old.scope == sc) return
+        val d = LibRecords.data(db.record(old.recordId) ?: return).put("sc", sc).put("t", System.currentTimeMillis())
+        val rec = LibRecords.make("item", d, me.sigPriv, me.sigPub)
+        db.removeRecord(old.recordId); itemCache.remove(old.recordId)
+        db.saveRecord(rec)
+        if (sc != LibScope.PRIVATE) spread(listOf(rec), except = null)
+        announceHaveSoon()
+    }
+
+    // =============== réception d'un fichier ===============
+    private class Dl(val item: LibItem, val raf: RandomAccessFile, val bits: ByteArray, var hl: ByteArray?) {
+        val inflight = HashMap<Int, Pair<String, Long>>()
+        var have = 0
+        var lastSave = 0L
+        var lastHlAsk = 0L
+        val focus = ArrayDeque<Int>()
+        var bytesWindow = 0L
+        var windowStart = System.currentTimeMillis()
+        var rate = 0L
+        fun has(i: Int) = (bits[i / 8].toInt() and (1 shl (i % 8))) != 0
+    }
+    private val active = ConcurrentHashMap<String, Dl>()
+    /** Morceaux demandés à chaque voisin et pas encore arrivés (toutes réceptions confondues). */
+    private val peerInflight = ConcurrentHashMap<String, Int>()
+    private fun dec(peer: String) { peerInflight.computeIfPresent(peer) { _, v -> if (v <= 1) null else v - 1 } }
+    /** Dernière demande de carte des morceaux d'un voisin qui n'a qu'une partie du fichier. */
+    private val bitsAskedAt = ConcurrentHashMap<String, Long>()
+
+    /** « Récupérer » : rend un message d'erreur, ou null si la réception commence. */
+    fun download(cid: String): String? {
+        val item = itemFor(cid) ?: return "Fichier inconnu"
+        if (mod().isHidden(cid)) return "Ce fichier a été masqué par la modération"
+        val l = db.local(cid)
+        if (l?.complete == true) return "Déjà sur ton téléphone"
+        if (l != null) { db.saveLocal(l.copy(paused = false)); resume(l, item); return null }
+        if (usedBytes() + item.size > quotaBytes()) return "Place de la Bibliothèque pleine (${settings.libraryQuotaGb} Go) : supprime des fichiers reçus ou augmente la place dans les réglages"
+        if (dir.usableSpace < item.size + 300_000_000L) return "Pas assez de place sur le téléphone"
+        val path = File(dir, "$cid.part").absolutePath
+        val nl = LibLocal(cid, path, null, item.size, item.pieces, ByteArray((item.pieces + 7) / 8), false, System.currentTimeMillis(), false)
+        db.saveLocal(nl)
+        resume(nl, item)
+        announceHaveSoon()
+        return null
+    }
+    fun pause(cid: String) {
+        active.remove(cid)?.let { d -> synchronized(d) { db.saveBits(cid, d.bits); try { d.raf.close() } catch (_: Exception) {} } }
+        db.local(cid)?.let { db.saveLocal(it.copy(paused = true)) }
+        progress.value = progress.value - cid
+    }
+    /** Supprime de mon téléphone : la copie reçue est effacée ; mon propre fichier n'est plus partagé (il n'est pas effacé). */
+    fun remove(cid: String) {
+        active.remove(cid)?.let { d -> synchronized(d) { try { d.raf.close() } catch (_: Exception) {} } }
+        val l = db.local(cid)
+        l?.path?.let { File(it).delete(); File(File(it).parentFile, "$cid.part").delete() }
+        if (l?.own == true) try { ctx.contentResolver.releasePersistableUriPermission(Uri.parse(l.uri), Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
+        File(dir, "$cid.hl").delete()
+        db.removeLocal(cid)
+        // Mon fichier privé n'a pas d'autre trace : sa fiche part avec lui.
+        itemsOf(cid).filter { it.author == me.id && it.scope == LibScope.PRIVATE }.forEach { db.removeRecord(it.recordId); itemCache.remove(it.recordId) }
+        progress.value = progress.value - cid
+        announceHaveSoon()
+    }
+
+    private fun resume(l: LibLocal, item: LibItem) {
+        if (active.containsKey(l.cid) || l.complete || l.path == null) return
+        try {
+            val f = File(l.path)
+            val raf = RandomAccessFile(f, "rw")
+            if (raf.length() != item.size) raf.setLength(item.size)
+            val bits = if (l.bits.size == (item.pieces + 7) / 8) l.bits.copyOf() else ByteArray((item.pieces + 7) / 8)
+            val hlFile = File(dir, "${l.cid}.hl")
+            val d = Dl(item, raf, bits, hlFile.takeIf { it.exists() }?.readBytes()?.takeIf { it.size == item.pieces * 32 })
+            d.have = (0 until item.pieces).count { d.has(it) }
+            active[l.cid] = d
+        } catch (e: Exception) { Log.w(tag, "reprise ${l.cid}", e) }
+    }
+    private fun resumeDownloads() {
+        for (l in db.locals()) if (!l.complete && !l.paused && !l.own) itemFor(l.cid)?.let { resume(l, it) }
+    }
+
+    /** Voisins reliés qui ont ce fichier (en entier ou en partie). */
+    private fun sourcesFor(cid: String, linked: Set<String> = core.connectedPeerIds()): List<String> =
+        linked.filter { p -> avail[p]?.let { cid in it.complete || cid in it.partial } == true }
+
+    private fun tickDownloads() {
+        if (active.isEmpty()) { if (progress.value.isNotEmpty()) progress.value = emptyMap(); return }
+        val now = System.currentTimeMillis()
+        val linked = core.connectedPeerIds()
+        val prog = HashMap<String, LibProgress>()
+        for ((cid, d) in active) synchronized(d) {
+            if (mod().isHidden(cid)) { active.remove(cid); try { d.raf.close() } catch (_: Exception) {}; return@synchronized }
+            // Demandes restées sans réponse : on les reposera (à ce voisin ou à un autre).
+            val it = d.inflight.entries.iterator()
+            while (it.hasNext()) {
+                val (i, pr) = it.next().let { e -> e.key to e.value }
+                val wifi = core.hasWifiLink(pr.first)
+                if (i < 0 || pr.first !in linked || now - pr.second > (if (wifi) 25_000 else 150_000)) { it.remove(); dec(pr.first) }
+            }
+            var sources = sourcesFor(cid, linked).filter { d.item.bleOk || core.hasWifiLink(it) }
+            var note: String? = null
+            if (sources.isEmpty()) note = if (sourcesFor(cid, linked).isNotEmpty()) "Le voisin qui l'a n'est relié qu'en Bluetooth : ce fichier est trop gros, il faut le Wi-Fi direct" else "En attente d'un voisin qui a ce fichier"
+            // Liste des empreintes des morceaux : demandée une fois au premier voisin qui a le fichier.
+            if (d.hl == null) {
+                if (sources.isNotEmpty() && now - d.lastHlAsk > 10_000) {
+                    d.lastHlAsk = now
+                    val src = sources.firstOrNull { avail[it]?.complete?.contains(cid) == true } ?: sources.first()
+                    send(src, JSONObject().put("c", "hl?").put("id", cid))
+                }
+                prog[cid] = LibProgress(d.have, d.item.pieces, 0, sources.size, note ?: "Préparation…")
+                return@synchronized
+            }
+            // Voisins qui n'ont qu'une partie : on leur demande leur carte des morceaux toutes les 20 s.
+            for (s in sources) if (avail[s]?.complete?.contains(cid) != true) {
+                val k = "$s|$cid"
+                if (now - (bitsAskedAt[k] ?: 0L) > 20_000) { bitsAskedAt[k] = now; send(s, JSONObject().put("c", "bits?").put("id", cid)) }
+            }
+            sources = sources.sortedByDescending { core.hasWifiLink(it) }
+            for (s in sources) {
+                if ((busyUntil[s] ?: 0L) > now) continue
+                val window = if (core.hasWifiLink(s)) 6 else 1
+                val complete = avail[s]?.complete?.contains(cid) == true
+                val peerBits = if (complete) null else peerBitmaps["$s|$cid"]
+                if (!complete && peerBits == null) continue
+                while ((peerInflight[s] ?: 0) < window) {
+                    val i = nextPiece(d) { idx -> complete || (peerBits != null && idx / 8 < peerBits.size && (peerBits[idx / 8].toInt() and (1 shl (idx % 8))) != 0) } ?: break
+                    d.inflight[i] = s to now
+                    peerInflight.merge(s, 1, Int::plus)
+                    send(s, JSONObject().put("c", "get").put("id", cid).put("i", i))
+                }
+            }
+            if (now - d.windowStart > 2000) { d.rate = d.bytesWindow * 1000 / (now - d.windowStart); d.bytesWindow = 0; d.windowStart = now }
+            if (now - d.lastSave > 3000) { d.lastSave = now; db.saveBits(cid, d.bits) }
+            prog[cid] = LibProgress(d.have, d.item.pieces, d.rate, sources.size, note)
+        }
+        progress.value = prog
+    }
+
+    /** Prochain morceau à demander : ceux que le lecteur attend d'abord, puis dans l'ordre. */
+    private fun nextPiece(d: Dl, sourceHas: (Int) -> Boolean): Int? {
+        while (d.focus.isNotEmpty() && (d.focus.first() >= d.item.pieces || d.has(d.focus.first()))) d.focus.removeFirst()
+        for (i in d.focus) if (!d.has(i) && i !in d.inflight && sourceHas(i)) return i
+        for (i in 0 until d.item.pieces) if (!d.has(i) && i !in d.inflight && sourceHas(i)) return i
+        return null
+    }
+
+    private fun onPiece(cid: String, i: Int, data: ByteArray, from: String) {
+        val d = active[cid] ?: return
+        var finished = false
+        synchronized(d) {
+            val hl = d.hl ?: return
+            if (i < 0 || i >= d.item.pieces || d.has(i)) { d.inflight.remove(i)?.let { dec(it.first) }; return }
+            val expected = if (i == d.item.pieces - 1) (d.item.size - i.toLong() * d.item.pieceSize).toInt() else d.item.pieceSize
+            val ok = data.size == expected && Crypto.sha256(data).contentEquals(hl.copyOfRange(i * 32, i * 32 + 32))
+            d.inflight.remove(i)?.let { dec(it.first) }
+            if (!ok) { Log.w(tag, "morceau $i faux de $from"); return }
+            if (!active.containsKey(cid)) return // mis en pause ou supprimé pendant la vérification
+            d.raf.seek(i.toLong() * d.item.pieceSize); d.raf.write(data)
+            d.bits[i / 8] = (d.bits[i / 8].toInt() or (1 shl (i % 8))).toByte()
+            d.have++; d.bytesWindow += data.size
+            if (d.have == 1) announceHaveSoon() // je deviens une source partielle pour les autres
+            if (d.have >= d.item.pieces) finished = true
+        }
+        if (finished) finish(cid, d)
+    }
+
+    private fun finish(cid: String, d: Dl) {
+        synchronized(d) { try { d.raf.close() } catch (_: Exception) {} }
+        active.remove(cid)
+        val l = db.local(cid) ?: return
+        val part = File(l.path ?: return)
+        val final = File(dir, "$cid.${d.item.ext}")
+        if (!part.renameTo(final)) { Log.w(tag, "renommage $cid"); return }
+        db.saveLocal(l.copy(path = final.absolutePath, complete = true, bits = ByteArray(0)))
+        progress.value = progress.value - cid
+        announceHaveSoon()
+        fr.proximo.app.mesh.MeshService.instance?.messenger?.event("Bibliothèque : « ${d.item.title} » est sur ton téléphone")
+    }
+
+    // ---------- lecture pendant la réception ----------
+    /** Le lecteur a besoin de ce morceau : il passe en tête des demandes. Rend vrai quand il est là. */
+    fun want(cid: String, piece: Int): Boolean {
+        val l = db.local(cid) ?: return false
+        if (l.complete || l.own) return true
+        val d = active[cid] ?: return false
+        synchronized(d) {
+            if (d.has(piece)) return true
+            d.focus.remove(piece)
+            // Le morceau demandé puis les trois suivants (le lecteur lit dans l'ordre).
+            for (k in 3 downTo 0) if (piece + k < d.item.pieces && !d.has(piece + k)) { d.focus.remove(piece + k); d.focus.addFirst(piece + k) }
+        }
+        return false
+    }
+    fun hasPiece(cid: String, piece: Int): Boolean {
+        val d = active[cid]
+        if (d != null) synchronized(d) { return d.has(piece) }
+        return db.local(cid)?.has(piece) == true
+    }
+    /** Fichier à lire pour un contenu (fichier reçu, en cours, ou mon original). */
+    fun openRead(cid: String): ReadHandle? {
+        val l = db.local(cid) ?: return null
+        return try {
+            if (l.own) { val pfd = ctx.contentResolver.openFileDescriptor(Uri.parse(l.uri), "r") ?: return null; ReadHandle(FileInputStream(pfd.fileDescriptor).channel, pfd) }
+            else ReadHandle(RandomAccessFile(File(l.path ?: return null), "r").channel, null)
+        } catch (e: Exception) { Log.w(tag, "lecture $cid", e); null }
+    }
+    class ReadHandle(val ch: java.nio.channels.FileChannel, private val pfd: android.os.ParcelFileDescriptor?) : java.io.Closeable {
+        fun read(pos: Long, buf: ByteArray, off: Int, len: Int): Int = ch.read(ByteBuffer.wrap(buf, off, len), pos)
+        override fun close() { try { ch.close() } catch (_: Exception) {}; try { pfd?.close() } catch (_: Exception) {} }
+    }
+
+    /** Lien à donner à une autre appli (lecteur PDF, livres…) pour un fichier entièrement sur le téléphone. */
+    fun shareUri(cid: String): Uri? {
+        val l = db.local(cid) ?: return null
+        if (l.own) return Uri.parse(l.uri)
+        if (!l.complete) return null
+        return androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".files", File(l.path ?: return null))
+    }
+
+    // =============== modération ===============
+    private fun signMod(action: String, subject: String, reason: String = "", subjectName: String = "", extra: (JSONObject) -> Unit = {}): LibRecord? {
+        val admin = adminPriv()
+        val (priv, pub, by) = if (admin != null) Triple(admin, LibRecords.ADMIN_PUB, LibRecords.ADMIN_ID) else Triple(me.sigPriv, me.sigPub, me.id)
+        if (admin == null && (action in LibRecords.ADMIN_ONLY || !mod().isModerator(me.id))) return null
+        val d = JSONObject().put("a", action).put("s", subject).put("r", reason.take(200)).put("t", System.currentTimeMillis()).put("by", by)
+            .put("n", if (admin != null) "Super admin" else me.name).put("sn", subjectName.take(40))
+        extra(d)
+        val rec = LibRecords.make("mod", d, priv, pub)
+        db.saveRecord(rec)
+        spread(listOf(rec), except = null)
+        applyModeration()
+        return rec
+    }
+    fun hide(cid: String, reason: String): Boolean = signMod("hide", cid, reason) != null
+    fun unhide(cid: String): Boolean = signMod("unhide", cid) != null
+    fun dismiss(cid: String): Boolean = signMod("dismiss", cid) != null
+    fun ban(authorId: String, name: String): Boolean = authorId != me.id && authorId != LibRecords.ADMIN_ID && signMod("ban", authorId, subjectName = name) != null
+    fun unban(authorId: String): Boolean = signMod("unban", authorId) != null
+    /** Nommer un modérateur (super admin seulement) : un contact dont on a la clé. */
+    fun nominate(contactId: String): Boolean {
+        val c = msgDb.contact(contactId)?.takeIf { it.sigPub.size == 32 } ?: return false
+        return signMod("mod+", c.id, subjectName = c.name) { it.put("mp", B64.enc(c.sigPub)) } != null
+    }
+    fun revoke(modId: String): Boolean = signMod("mod-", modId) != null
+
+    /** Signaler un fichier : le signalement signé part vers le super admin et les modérateurs. */
+    fun report(cid: String, reason: String) {
+        val d = JSONObject().put("c", cid).put("r", reason.take(200)).put("t", System.currentTimeMillis()).put("by", me.id).put("n", me.name)
+        val rec = LibRecords.make("rep", d, me.sigPriv, me.sigPub)
+        db.saveRecord(rec)
+        spread(listOf(rec), except = null)
+    }
+
+    /** Fichier masqué : les copies reçues sont effacées partout (mon propre original n'est jamais effacé, seulement plus partagé). */
+    private fun applyModeration() {
+        val m = mod()
+        for (l in db.locals()) if (!l.own && m.isHidden(l.cid)) remove(l.cid)
+    }
+
+    // =============== échanges avec les voisins ===============
+    /** Disponibilités annoncées par chaque voisin relié : contenus complets et partiels. */
+    private class Avail(val complete: Set<String>, val partial: Set<String>)
+    private val avail = ConcurrentHashMap<String, Avail>()
+    private val peerBitmaps = ConcurrentHashMap<String, ByteArray>()
+    /** Voisins dont la file d'envoi est pleine : on ne leur demande rien jusqu'à cette heure. */
+    private val busyUntil = ConcurrentHashMap<String, Long>()
+
+    private val lastSummary = ConcurrentHashMap<String, Long>()
+    fun onPeerAppeared(peerId: String) {
+        scope.launch(gossipDispatcher) {
+            delay(1200) // l'inventaire et les cartes de la messagerie passent d'abord
+            try {
+                val now = System.currentTimeMillis()
+                if (now - (lastSummary[peerId] ?: 0L) > 180_000) { lastSummary[peerId] = now; sendSummary(peerId) }
+                sendHave(peerId)
+            } catch (e: Exception) { Log.w(tag, "voisin $peerId", e) }
+        }
+    }
+    private fun cleanAvailability() {
+        val linked = core.connectedPeerIds()
+        val gone = avail.keys.filter { it !in linked }
+        if (gone.isNotEmpty()) { gone.forEach { avail.remove(it) }; peerBitmaps.keys.removeAll { k -> gone.any { k.startsWith("$it|") } }; availTick.value++ }
+    }
+
+    /** Puis-je donner cette fiche à ce voisin ? (portée « Mes contacts » : seulement par son auteur, à ses contacts ; « Privé » : jamais.) */
+    private fun pushable(h: LibRecordHead, peerId: String, m: ModState): Boolean = when (h.kind) {
+        "item" -> when (h.scope) {
+            LibScope.PRIVATE -> false
+            LibScope.CONTACTS -> h.author == me.id && msgDb.contact(peerId)?.accepted == true
+            else -> !m.isHidden(h.subject) && !m.isBanned(h.author)
+        }
+        else -> true
+    }
+    private fun pushable(r: LibRecord, peerId: String, m: ModState) = pushable(LibRecordHead(r.id, r.kind, r.subject, r.author, r.scope), peerId, m)
+
+    /**
+     * Sommaire : les 8 premiers octets de chacune de mes fiches. Il me renverra celles que je n'ai pas.
+     * Envoyé en parts de 1 500 fiches (12 Ko), une à la fois, pour laisser passer les messages entre deux en Bluetooth.
+     */
+    private fun sendSummary(peerId: String) {
+        val ids = db.heads().map { it.id }.take(LibraryDb.MAX_RECORDS)
+        val parts = maxOf(1, (ids.size + SUM_PART - 1) / SUM_PART)
+        for (k in 0 until parts) {
+            if (!waitRoom(peerId)) return
+            val bin = ByteArrayOutputStream(SUM_PART * 8)
+            for (id in ids.subList(k * SUM_PART, minOf(ids.size, (k + 1) * SUM_PART))) bin.write(Hex.dec(id.take(16)))
+            send(peerId, JSONObject().put("c", "sum").put("k", k).put("of", parts), bin.toByteArray())
+        }
+    }
+    /** Sommaires en cours de réception, par voisin. */
+    private val sumParts = ConcurrentHashMap<String, Pair<HashSet<String>, HashSet<Int>>>()
+    private fun onSummary(peerId: String, k: Int, of: Int, bin: ByteArray) {
+        if (of !in 1..(LibraryDb.MAX_RECORDS / SUM_PART + 2) || k !in 0 until of) return
+        val acc = if (k == 0) (HashSet<String>() to HashSet<Int>()).also { sumParts[peerId] = it } else sumParts[peerId] ?: return
+        for (x in 0 until bin.size / 8) acc.first.add(Hex.enc(bin.copyOfRange(x * 8, x * 8 + 8)))
+        acc.second.add(k)
+        if (acc.second.size < of) return
+        sumParts.remove(peerId)
+        val theirs = acc.first
+        val m = mod()
+        val missing = db.heads().filter { it.id.take(16) !in theirs && pushable(it, peerId, m) }
+        // Les décisions de modération d'abord (elles masquent peut-être des fichiers de la liste), puis le reste.
+        sendRecords(peerId, missing.sortedByDescending { it.kind == "mod" }.map { it.id })
+    }
+    /** Attend que la file d'envoi vers ce voisin se vide un peu (Bluetooth lent). Rend false s'il est parti. */
+    private fun waitRoom(peerId: String): Boolean {
+        val deadline = System.currentTimeMillis() + 120_000
+        while (core.backlogOf(peerId) > 6000) { if (System.currentTimeMillis() > deadline || peerId !in core.connectedPeerIds()) return false; Thread.sleep(100) }
+        return true
+    }
+    /** Envoie des fiches par paquets : ~120 Ko en Wi-Fi direct, ~12 Ko en Bluetooth (un paquet à la fois). */
+    private fun sendRecords(peerId: String, ids: List<String>) {
+        val limit = if (core.hasWifiLink(peerId)) 120_000 else 12_000
+        var batch = JSONArray(); var bytes = 0
+        fun flush(): Boolean {
+            if (batch.length() == 0) return true
+            if (!waitRoom(peerId)) return false
+            send(peerId, JSONObject().put("c", "rec"), batch.toString().toByteArray()); batch = JSONArray(); bytes = 0
+            return true
+        }
+        for (id in ids) {
+            val j = db.json(id) ?: continue
+            if (bytes > 0 && bytes + j.length > limit && !flush()) return
+            batch.put(j); bytes += j.length
+        }
+        flush()
+    }
+    /** Fiches nouvelles (les miennes ou reçues) : données tout de suite aux voisins reliés, qui feront de même. */
+    private fun spread(recs: List<LibRecord>, except: String?) {
+        if (recs.isEmpty()) return
+        scope.launch(gossipDispatcher) {
+            val m = mod()
+            for (p in core.connectedPeerIds()) {
+                if (p == except) continue
+                val l = recs.filter { pushable(it, p, m) }
+                if (l.isNotEmpty()) sendRecords(p, l.map { it.id })
+            }
+        }
+    }
+    private fun onRecords(peerId: String, bin: ByteArray) {
+        val arr = try { JSONArray(String(bin)) } catch (e: Exception) { return }
+        val now = System.currentTimeMillis()
+        val fresh = ArrayList<LibRecord>()
+        var modChanged = false; var newReports = 0
+        for (k in 0 until minOf(arr.length(), 2000)) {
+            val r = LibRecords.verify(arr.optString(k), now) ?: continue
+            if (db.hasRecord(r.id)) continue
+            // Une fiche « Mes contacts » ne vient que de son auteur, en direct.
+            if (r.kind == "item" && r.scope == LibScope.CONTACTS && r.author != peerId) continue
+            if (db.saveRecord(r)) {
+                fresh.add(r)
+                if (r.kind == "mod") modChanged = true
+                if (r.kind == "rep") newReports++
+            }
+        }
+        if (modChanged) applyModeration()
+        if (newReports > 0 && canModerate()) notifyReports()
+        // Les fiches « Mes contacts » ne sont jamais redonnées par quelqu'un d'autre que leur auteur.
+        spread(fresh.filter { !(it.kind == "item" && it.scope == LibScope.CONTACTS) }, except = peerId)
+    }
+
+    // ---------- disponibilités ----------
+    @Volatile private var haveQueued = false
+    private fun announceHaveSoon() {
+        if (haveQueued) return
+        haveQueued = true
+        scope.launch(gossipDispatcher) { delay(2000); haveQueued = false; for (p in core.connectedPeerIds()) try { sendHave(p) } catch (_: Exception) {} }
+    }
+    /** Ce que je peux lui fournir : contenus complets, puis contenus partiels (16 octets chacun). */
+    private fun sendHave(peerId: String) {
+        val complete = ArrayList<String>(); val partial = ArrayList<String>()
+        for (l in db.locals()) {
+            if (!canServe(l.cid, peerId)) continue
+            if (l.complete || l.own) complete.add(l.cid) else if (l.count() > 0) partial.add(l.cid)
+        }
+        val bin = ByteArrayOutputStream((complete.size + partial.size) * 16)
+        for (c in complete + partial) bin.write(Hex.dec(c))
+        send(peerId, JSONObject().put("c", "have").put("nc", complete.size), bin.toByteArray())
+    }
+    private fun onHave(peerId: String, nc: Int, bin: ByteArray) {
+        val all = (0 until bin.size / 16).map { Hex.enc(bin.copyOfRange(it * 16, it * 16 + 16)) }
+        avail[peerId] = Avail(all.take(nc).toHashSet(), all.drop(nc).toHashSet())
+        availTick.value++
+    }
+
+    /** Puis-je donner ce contenu à ce voisin ? */
+    private fun canServe(cid: String, peerId: String): Boolean {
+        val m = mod()
+        if (m.isHidden(cid)) return false
+        val items = itemsOf(cid)
+        if (items.isEmpty()) return false
+        // Public (au moins une fiche « Tout le monde » d'un auteur non bloqué) : tout le monde peut le récupérer.
+        if (items.any { it.scope == LibScope.ALL && !m.isBanned(it.author) }) return true
+        // « Mes contacts » : seulement moi, l'auteur, à mes contacts.
+        return items.any { it.scope == LibScope.CONTACTS && it.author == me.id } && msgDb.contact(peerId)?.accepted == true
+    }
+
+    private fun readPiece(l: LibLocal, item: LibItem, i: Int): ByteArray? {
+        val len = if (i == item.pieces - 1) (item.size - i.toLong() * item.pieceSize).toInt() else item.pieceSize
+        val h = openRead(l.cid) ?: return null
+        return h.use { r ->
+            val buf = ByteArray(len); var got = 0
+            while (got < len) { val n = r.read(i.toLong() * item.pieceSize + got, buf, got, len - got); if (n <= 0) break; got += n }
+            if (got == len) buf else null
+        }
+    }
+
+    // =============== trames ===============
+    /** Charge utile : [longueur de l'en-tête sur 2 octets][en-tête JSON][données]. */
+    private fun send(peerId: String, head: JSONObject, bin: ByteArray = ByteArray(0), flags: Int = 0): Boolean {
+        val h = head.toString().toByteArray()
+        val payload = ByteArray(2 + h.size + bin.size)
+        payload[0] = (h.size shr 8).toByte(); payload[1] = h.size.toByte()
+        System.arraycopy(h, 0, payload, 2, h.size); System.arraycopy(bin, 0, payload, 2 + h.size, bin.size)
+        return core.sendTo(peerId, Frame(Frame.LIB, 0, 0, flags, Frame.newId(), core.myIdBytes(), Hex.dec(peerId), payload).encode())
+    }
+
+    /** Rend true si la trame était pour la Bibliothèque. Le travail lourd part en tâche de fond (la réception des messages n'attend pas). */
+    fun handle(f: Frame, fromPeer: String): Boolean {
+        if (f.type != Frame.LIB) return false
+        val p = f.payload
+        if (p.size < 2) return true
+        val len = ((p[0].toInt() and 0xff) shl 8) or (p[1].toInt() and 0xff)
+        if (len <= 0 || 2 + len > p.size) return true
+        val head = try { JSONObject(String(p, 2, len)) } catch (e: Exception) { return true }
+        val bin = p.copyOfRange(2 + len, p.size)
+        val from = f.fromHex
+        val id = head.optString("id")
+        when (head.optString("c")) {
+            "sum" -> scope.launch(gossipDispatcher) { onSummary(from, head.optInt("k", 0), head.optInt("of", 1), bin) }
+            "rec" -> scope.launch(gossipDispatcher) { onRecords(from, bin) }
+            "have" -> onHave(from, head.optInt("nc"), bin)
+            "hl?" -> scope.launch(serveDispatcher) {
+                if (!canServe(id, from)) return@launch
+                val hl = File(dir, "$id.hl").takeIf { it.exists() }?.readBytes() ?: return@launch
+                send(from, JSONObject().put("c", "hl").put("id", id), hl, if (hl.size > 600_000) Frame.FLAG_WIFI_ONLY else 0)
+            }
+            "hl" -> {
+                val d = active[id] ?: return true
+                synchronized(d) {
+                    if (d.hl == null && bin.size == d.item.pieces * 32 && Hex.enc(Crypto.sha256(bin).copyOfRange(0, 16)) == id) {
+                        d.hl = bin; try { File(dir, "$id.hl").writeBytes(bin) } catch (_: Exception) {}
+                    }
+                }
+            }
+            "bits?" -> scope.launch(serveDispatcher) {
+                val l = db.local(id) ?: return@launch
+                if (!canServe(id, from)) return@launch
+                val d = active[id]
+                val bits = if (d != null) synchronized(d) { d.bits.copyOf() } else if (l.complete || l.own) ByteArray((l.pieces + 7) / 8) { -1 } else l.bits
+                send(from, JSONObject().put("c", "bits").put("id", id), bits)
+            }
+            "bits" -> { peerBitmaps["$from|$id"] = bin }
+            "get" -> scope.launch(serveDispatcher) { serve(from, id, head.optInt("i", -1)) }
+            "pc" -> scope.launch { onPiece(id, head.optInt("i", -1), bin, from) }
+            "pcs" -> onSlice(from, id, head.optInt("i", -1), head.optInt("o", -1), head.optInt("n", -1), bin)
+            "no" -> {
+                val d = active[id] ?: return true
+                val i = head.optInt("i", -1)
+                synchronized(d) { d.inflight.remove(i)?.let { dec(it.first) } }
+                when (head.optString("why")) {
+                    // Il n'a plus ce fichier : on l'oublie comme source jusqu'à sa prochaine annonce.
+                    "gone" -> avail[from]?.let { a -> avail[from] = Avail(a.complete - id, a.partial - id) }
+                    // Sa file d'envoi est pleine : on lui laisse 3 s.
+                    "busy" -> busyUntil[from] = System.currentTimeMillis() + 3000
+                    // Il n'a pas (encore) ce morceau : sa carte des morceaux est corrigée pour ne pas le lui redemander en boucle.
+                    else -> {
+                        val k = "$from|$id"
+                        val b = peerBitmaps[k]
+                        if (b != null && i >= 0 && i / 8 < b.size) { val c = b.copyOf(); c[i / 8] = (c[i / 8].toInt() and (1 shl (i % 8)).inv()).toByte(); peerBitmaps[k] = c }
+                        else if (avail[from]?.complete?.contains(id) == true) avail[from]?.let { a -> avail[from] = Avail(a.complete - id, a.partial + id) }
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    private fun serve(peerId: String, cid: String, i: Int) {
+        val l = db.local(cid)
+        val item = itemFor(cid)
+        if (l == null || item == null || i < 0 || i >= item.pieces || !canServe(cid, peerId)) { send(peerId, JSONObject().put("c", "no").put("id", cid).put("i", i).put("why", "gone")); return }
+        if (!hasPiece(cid, i)) { send(peerId, JSONObject().put("c", "no").put("id", cid).put("i", i)); return }
+        // Frein : pas plus de 2 Mo d'avance dans la file d'un voisin (Bluetooth lent).
+        if (core.backlogOf(peerId) > 2_000_000) { send(peerId, JSONObject().put("c", "no").put("id", cid).put("i", i).put("why", "busy")); return }
+        val data = readPiece(l, item, i) ?: run { send(peerId, JSONObject().put("c", "no").put("id", cid).put("i", i).put("why", "gone")); return }
+        if (core.hasWifiLink(peerId) || !item.bleOk) { send(peerId, JSONObject().put("c", "pc").put("id", cid).put("i", i), data, if (item.bleOk) 0 else Frame.FLAG_WIFI_ONLY); return }
+        // Bluetooth seul : le morceau part en tranches de 24 Ko, une à la fois, pour que les messages passent entre deux
+        // (sinon un texte attendait derrière tout le morceau).
+        var off = 0
+        val deadline = System.currentTimeMillis() + 180_000
+        while (off < data.size) {
+            while (core.backlogOf(peerId) > 6000) { if (System.currentTimeMillis() > deadline || peerId !in core.connectedPeerIds()) return; Thread.sleep(80) }
+            val end = minOf(data.size, off + SLICE)
+            if (!send(peerId, JSONObject().put("c", "pcs").put("id", cid).put("i", i).put("o", off).put("n", data.size), data.copyOfRange(off, end))) return
+            off = end
+        }
+    }
+
+    /** Tranches de morceaux reçues en Bluetooth, recollées ici : voisin|contenu|morceau -> (données, octets reçus, heure). */
+    private class Slices(val buf: ByteArray) { var got = 0; var last = System.currentTimeMillis(); val offsets = HashSet<Int>() }
+    private val slices = ConcurrentHashMap<String, Slices>()
+    private fun onSlice(from: String, cid: String, i: Int, off: Int, total: Int, data: ByteArray) {
+        val d = active[cid] ?: return
+        if (total <= 0 || total > d.item.pieceSize || off < 0 || off + data.size > total || data.isEmpty()) return
+        val now = System.currentTimeMillis()
+        slices.entries.removeAll { now - it.value.last > 180_000 }
+        val k = "$from|$cid|$i"
+        if (!slices.containsKey(k) && slices.size >= 8) return
+        val sl = slices.getOrPut(k) { Slices(ByteArray(total)) }
+        if (sl.buf.size != total) { slices.remove(k); return }
+        var done: ByteArray? = null
+        synchronized(sl) {
+            if (sl.offsets.add(off)) { System.arraycopy(data, 0, sl.buf, off, data.size); sl.got += data.size }
+            sl.last = now
+            if (sl.got >= total) { slices.remove(k); done = sl.buf }
+        }
+        done?.let { onPiece(cid, i, it, from) }
+    }
+
+    private fun notifyReports() {
+        if (settings.relayMode) return
+        try {
+            val i = Intent(ctx, fr.proximo.app.MainActivity::class.java).putExtra("chat", "moderation").addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            val pi = android.app.PendingIntent.getActivity(ctx, 77, i, android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT)
+            val n = androidx.core.app.NotificationCompat.Builder(ctx, fr.proximo.app.mesh.MeshService.CH_MESSAGES)
+                .setSmallIcon(fr.proximo.app.R.drawable.ic_notif).setContentTitle("Bibliothèque : nouveau signalement")
+                .setContentText("${mod().pending.size} fichier(s) signalé(s) à vérifier").setAutoCancel(true).setContentIntent(pi).build()
+            androidx.core.app.NotificationManagerCompat.from(ctx).notify(77, n)
+        } catch (_: SecurityException) {}
+    }
+
+    companion object {
+        /** Au-delà, un fichier ne passe qu'en Wi-Fi direct (le Bluetooth serait beaucoup trop lent). */
+        const val BLE_MAX_BYTES = 15_000_000L
+        const val MAX_FILE_BYTES = 8_000_000_000L
+        /** Taille d'une tranche de morceau en Bluetooth. */
+        const val SLICE = 24_576
+        /** Fiches par part de sommaire. */
+        const val SUM_PART = 1500
+    }
+}
+
+/** Petite vignette (≈ 6 Ko) jointe à la fiche : image de la vidéo, pochette, première page du PDF, photo. */
+object Thumbs {
+    fun make(ctx: Context, uri: Uri, mime: String): ByteArray? {
+        val bmp: Bitmap? = when {
+            mime.startsWith("video/") -> android.media.MediaMetadataRetriever().let { r ->
+                try { r.setDataSource(ctx, uri); r.getFrameAtTime(5_000_000) ?: r.frameAtTime } finally { try { r.release() } catch (_: Exception) {} }
+            }
+            mime.startsWith("audio/") -> android.media.MediaMetadataRetriever().let { r ->
+                try { r.setDataSource(ctx, uri); r.embeddedPicture?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) } } finally { try { r.release() } catch (_: Exception) {} }
+            }
+            mime == "application/pdf" -> ctx.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                android.graphics.pdf.PdfRenderer(pfd).use { pr ->
+                    if (pr.pageCount == 0) null else pr.openPage(0).use { pg ->
+                        val w = 240; val h = (w * pg.height / maxOf(1, pg.width)).coerceIn(1, 480)
+                        Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { b -> b.eraseColor(android.graphics.Color.WHITE); pg.render(b, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY) }
+                    }
+                }
+            }
+            mime.startsWith("image/") -> ctx.contentResolver.openInputStream(uri)?.use { s ->
+                android.graphics.BitmapFactory.decodeStream(s, null, android.graphics.BitmapFactory.Options().apply { inSampleSize = 8 })
+            }
+            else -> null
+        }
+        bmp ?: return null
+        val scale = minOf(1f, 200f / maxOf(bmp.width, bmp.height))
+        val small = if (scale < 1f) Bitmap.createScaledBitmap(bmp, maxOf(1, (bmp.width * scale).toInt()), maxOf(1, (bmp.height * scale).toInt()), true) else bmp
+        var q = 60; var out: ByteArray
+        do { val bos = ByteArrayOutputStream(); small.compress(Bitmap.CompressFormat.JPEG, q, bos); out = bos.toByteArray(); q -= 10 } while (out.size > 7000 && q >= 20)
+        return if (out.size <= 9000) out else null
+    }
+}

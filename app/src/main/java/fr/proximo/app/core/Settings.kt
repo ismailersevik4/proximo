@@ -36,6 +36,16 @@ class Settings private constructor(ctx: Context) {
         get() = p.getBoolean("relayMode", false)
         set(v) { p.edit().putBoolean("relayMode", v).apply(); bump() }
 
+    /** Place maximale (en Go) que peuvent prendre les fichiers reçus de la Bibliothèque. Mes propres fichiers partagés ne comptent pas. */
+    var libraryQuotaGb: Int
+        get() = p.getInt("libQuotaGb", 10)
+        set(v) { p.edit().putInt("libQuotaGb", v).apply(); bump() }
+
+    /** Clé privée du super admin de la Bibliothèque (seulement sur le téléphone d'Ismail, importée à la main). */
+    var adminKey: String?
+        get() = p.getString("adminKey", null)
+        set(v) { p.edit().apply { if (v == null) remove("adminKey") else putString("adminKey", v) }.apply(); bump() }
+
     /** Brouillon d'une discussion (texte tapé mais pas envoyé). */
     fun draft(chat: String): String = p.getString("draft_$chat", "") ?: ""
     fun setDraft(chat: String, text: String) { if (text.isBlank()) p.edit().remove("draft_$chat").apply() else p.edit().putString("draft_$chat", text.take(4000)).apply() }

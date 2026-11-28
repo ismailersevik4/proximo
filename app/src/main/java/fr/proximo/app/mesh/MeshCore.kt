@@ -301,6 +301,8 @@ class MeshCore(private val ctx: Context, private val transports: List<Transport>
     }
 
     private fun backlog(peerId: String): Int = transports.sumOf { it.backlog(peerId) }
+    /** Octets confiés aux transports pour ce voisin et pas encore partis (la Bibliothèque freine ses envois avec). */
+    fun backlogOf(peerId: String): Int = backlog(peerId)
 
     private fun expirePeers() {
         val now = System.currentTimeMillis()

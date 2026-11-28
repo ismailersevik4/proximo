@@ -2,6 +2,8 @@ package fr.proximo.app.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.runtime.setValue
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -61,6 +63,8 @@ fun SettingsScreen(onBack: () -> Unit) {
             Section("Relais fixe") {
                 SwitchRow("Ce téléphone sert de relais", "Pour un téléphone laissé branché à un endroit fixe (fenêtre, magasin) : il relaie les messages des autres à portée maximale, sans sonner, sans notification et sans prendre d'appel. Désactive-le pour t'en servir normalement.", settings.relayMode) { settings.relayMode = it }
             }
+            Spacer(Modifier.height(14.dp))
+            Section("Bibliothèque") { LibrarySettings(settings, svc) }
             Spacer(Modifier.height(14.dp))
             Section("Réseau et mises à jour") {
                 SwitchRow("Démarrer avec le téléphone", "Le réseau Proximo se lance tout seul au démarrage.", settings.autoStart) { settings.autoStart = it }
@@ -124,4 +128,59 @@ private fun SwitchRow(title: String, desc: String, checked: Boolean, onChange: (
         Column(Modifier.weight(1f)) { Text(title, color = Color.White); Text(desc, color = Px.Muted, fontSize = 12.sp) }
         Switch(checked, onChange, colors = SwitchDefaults.colors(checkedThumbColor = Px.Bg, checkedTrackColor = Px.Accent))
     }
+}
+
+/** Réglages de la Bibliothèque : place maximale des fichiers reçus et clé du super admin. */
+@Composable
+private fun LibrarySettings(settings: Settings, svc: MeshService?) {
+    val lib = svc?.library
+    val used by libState(0L) { it.usedBytes() }
+    val isAdmin by libState(false) { it.isAdmin }
+    var importOpen by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    var confirmRemove by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().padding(16.dp, 10.dp)) {
+        Text("Place pour les fichiers reçus", color = Color.White)
+        Text("Utilisé : ${sizeText(used)} sur ${settings.libraryQuotaGb} Go. Tes propres fichiers partagés ne comptent pas (ils restent où ils sont).", color = Px.Muted, fontSize = 12.sp)
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(2, 5, 10, 20, 50, 100).forEach { g ->
+                val sel = settings.libraryQuotaGb == g
+                Text("$g Go", color = if (sel) Px.Bg else Color.White, fontSize = 13.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
+                    modifier = Modifier.background(if (sel) Px.Accent else Px.Card2, RoundedCornerShape(999.dp)).clickable { settings.libraryQuotaGb = g }.padding(12.dp, 7.dp))
+            }
+        }
+    }
+    Row(Modifier.fillMaxWidth().padding(16.dp, 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(if (isAdmin) "Super admin : clé installée ✓" else "Clé du super admin", color = if (isAdmin) Px.Ok else Color.White)
+            Text(if (isAdmin) "Ce téléphone peut nommer des modérateurs, masquer des fichiers et bloquer des auteurs pour tout le réseau. Garde ta clé en lieu sûr." else "Réservé au super admin : importe ta clé « PXADMIN1:… » pour modérer depuis ce téléphone.", color = Px.Muted, fontSize = 12.sp)
+        }
+        if (isAdmin) TextButton(onClick = { confirmRemove = true }) { Text("Retirer", color = Px.Danger) }
+        else TextButton(onClick = { importOpen = true }, enabled = lib != null) { Text("Importer") }
+    }
+    if (importOpen) {
+        var text by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
+        var bad by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+        val scan = androidx.activity.compose.rememberLauncherForActivityResult(com.journeyapps.barcodescanner.ScanContract()) { r -> r.contents?.let { text = it.trim(); bad = false } }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { importOpen = false }, containerColor = Px.Card,
+            title = { Text("Clé du super admin", color = Color.White) },
+            text = {
+                Column {
+                    Text("Colle ta clé, ou scanne son QR code.", color = Px.Muted, fontSize = 13.sp)
+                    androidx.compose.material3.OutlinedTextField(text, { text = it.trim(); bad = false }, label = { Text("PXADMIN1:…") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+                    if (bad) Text("Ce n'est pas la clé du super admin.", color = Px.Danger, fontSize = 13.sp)
+                    TextButton(onClick = { scan.launch(com.journeyapps.barcodescanner.ScanOptions().setDesiredBarcodeFormats(com.journeyapps.barcodescanner.ScanOptions.QR_CODE).setPrompt("Vise le QR code de la clé").setBeepEnabled(false).setOrientationLocked(true)) }) { Text("Scanner le QR code") }
+                }
+            },
+            confirmButton = { TextButton(onClick = { if (lib?.importAdminKey(text) == true) { importOpen = false; svc.messenger.event("Clé installée : tu es super admin sur ce téléphone") } else bad = true }) { Text("Installer") } },
+            dismissButton = { TextButton(onClick = { importOpen = false }) { Text("Annuler", color = Px.Muted) } },
+        )
+    }
+    if (confirmRemove) androidx.compose.material3.AlertDialog(
+        onDismissRequest = { confirmRemove = false }, containerColor = Px.Card,
+        title = { Text("Retirer la clé ?", color = Color.White) },
+        text = { Text("Ce téléphone ne pourra plus modérer en super admin. Vérifie que tu as bien une copie de ta clé avant de la retirer.", color = Px.Muted) },
+        confirmButton = { TextButton(onClick = { confirmRemove = false; lib?.removeAdminKey() ?: settings.let { it.adminKey = null } }) { Text("Retirer", color = Px.Danger) } },
+        dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("Annuler", color = Px.Muted) } },
+    )
 }

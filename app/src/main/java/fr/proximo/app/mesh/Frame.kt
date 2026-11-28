@@ -69,8 +69,9 @@ class Frame(
         const val ECHO = 17          // test de liaison : aller-retour vers un contact (relayable)
         const val READ = 18          // accusé de lecture « Lu », signé par le destinataire (relayable)
         const val AUTH = 16          // preuve d'identité à l'ouverture d'une liaison (direct uniquement, traitée par les transports)
+        const val LIB = 19           // Bibliothèque : catalogue, disponibilités et morceaux de fichiers (direct uniquement)
 
-        val DIRECT_ONLY = setOf(HELLO, CARD_REQ, CARD, CALL, APK, PING, AVATAR, INV, AUTH)
+        val DIRECT_ONLY = setOf(HELLO, CARD_REQ, CARD, CALL, APK, PING, AVATAR, INV, AUTH, LIB)
         /** Drapeau : ne passer que par une prise Wi-Fi direct (vidéos, gros fichiers). */
         const val FLAG_WIFI_ONLY = 1
         /** Drapeau : morceau de mise à jour autorisé à passer en Bluetooth (secours, lent). */

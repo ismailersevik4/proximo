@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.filled.LocalLibrary
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Radar
@@ -87,8 +88,9 @@ fun AppRoot(activity: MainActivity) {
             activity.pendingChat = null
             // Déjà sur cette discussion : on ne l'empile pas une deuxième fois.
             val cur = nav.currentBackStackEntry
-            val already = if (c == "contacts") cur?.destination?.route == "contacts" else cur?.destination?.route == "chat/{id}" && cur.arguments?.getString("id") == c
-            if (!already) nav.navigate(if (c == "contacts") "contacts" else "chat/$c") { launchSingleTop = true }
+            val plain = c == "contacts" || c == "moderation"
+            val already = if (plain) cur?.destination?.route == c else cur?.destination?.route == "chat/{id}" && cur.arguments?.getString("id") == c
+            if (!already) nav.navigate(if (plain) c else "chat/$c") { launchSingleTop = true }
         }
     }
 
@@ -101,7 +103,7 @@ fun AppRoot(activity: MainActivity) {
     // Service toujours absent 5 s après l'ouverture (ou arrêté à la main) : on le dit, au lieu de laisser des boutons sans effet.
     val svcMissing by produceState(false, svc) { value = false; if (svc == null) { kotlinx.coroutines.delay(5000); value = true } }
 
-    val showBar = route in setOf("radar", "chats", "all", "profile")
+    val showBar = route in setOf("radar", "chats", "all", "library", "profile")
     Scaffold(
         containerColor = Px.Bg,
         bottomBar = {
@@ -110,6 +112,7 @@ fun AppRoot(activity: MainActivity) {
                     Triple("radar", "Radar", Icons.Filled.Radar),
                     Triple("chats", "Discussions", Icons.Filled.Chat),
                     Triple("all", "Tout le monde", Icons.Filled.Groups),
+                    Triple("library", "Bibliothèque", Icons.Filled.LocalLibrary),
                     Triple("profile", "Profil", Icons.Filled.Person),
                 )
                 items.forEach { (r, label, icon) ->
@@ -121,7 +124,7 @@ fun AppRoot(activity: MainActivity) {
                             if (r == "chats" && unread > 0) BadgedBox(badge = { Badge(containerColor = Px.Accent, contentColor = Px.Bg) { Text("$unread") } }) { Icon(icon, label) }
                             else Icon(icon, label)
                         },
-                        label = { Text(label, fontSize = 11.sp) },
+                        label = { Text(label, fontSize = 10.sp, maxLines = 1, softWrap = false) },
                         colors = NavigationBarItemDefaults.colors(selectedIconColor = Px.Accent, selectedTextColor = Px.Accent, indicatorColor = Px.Card, unselectedIconColor = Px.Muted, unselectedTextColor = Px.Muted),
                     )
                 }
@@ -138,6 +141,10 @@ fun AppRoot(activity: MainActivity) {
                 composable("contacts") { ContactsScreen(onBack = { nav.popBackStack() }, onOpenChat = { nav.navigate("chat/$it") }) }
                 composable("newgroup") { NewGroupScreen(onBack = { nav.popBackStack() }, onCreated = { nav.popBackStack(); nav.navigate("chat/$it") }) }
                 composable("settings") { SettingsScreen(onBack = { nav.popBackStack() }) }
+                composable("library") { LibraryScreen(onOpen = { nav.navigate("lib/$it") }, onModeration = { nav.navigate("moderation") }) }
+                composable("lib/{cid}") { e -> LibraryDetail(e.arguments?.getString("cid") ?: "", onBack = { nav.popBackStack() }, onPlay = { nav.navigate("libplay/$it") }) }
+                composable("libplay/{cid}") { e -> LibraryPlayer(e.arguments?.getString("cid") ?: "", onBack = { nav.popBackStack() }) }
+                composable("moderation") { ModerationScreen(onBack = { nav.popBackStack() }, onOpen = { nav.navigate("lib/$it") }) }
             }
             UpdateBanner(Modifier.align(Alignment.TopCenter))
             EventToast(Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp))
