@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -126,6 +127,32 @@ private fun VlcBody(lib: Library, item: LibItem, onBack: () -> Unit) {
     var waitingPieces by remember { mutableStateOf(false) }
     fun toast(t: String) = fr.proximo.app.mesh.MeshService.instance?.messenger?.event(t)
 
+    // Plein écran : barre d'état (réseau, batterie) et barre de navigation cachées pendant la lecture ;
+    // un glissement depuis le bord les fait réapparaître un instant. Tout revient comme avant en quittant le lecteur.
+    val activity = ctx as? android.app.Activity
+    var landscape by remember { mutableStateOf(false) }
+    DisposableEffect(activity) {
+        val w = activity?.window
+        val oldCutout = if (w != null && android.os.Build.VERSION.SDK_INT >= 28) w.attributes.layoutInDisplayCutoutMode else 0
+        val oldOrientation = activity?.requestedOrientation ?: android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        if (w != null) {
+            androidx.core.view.WindowCompat.setDecorFitsSystemWindows(w, false)
+            if (android.os.Build.VERSION.SDK_INT >= 28) w.attributes = w.attributes.apply { layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES }
+            androidx.core.view.WindowCompat.getInsetsController(w, w.decorView).apply {
+                systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+            }
+        }
+        onDispose {
+            if (w != null) {
+                androidx.core.view.WindowCompat.getInsetsController(w, w.decorView).show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+                androidx.core.view.WindowCompat.setDecorFitsSystemWindows(w, true)
+                if (android.os.Build.VERSION.SDK_INT >= 28) w.attributes = w.attributes.apply { layoutInDisplayCutoutMode = oldCutout }
+            }
+            activity?.requestedOrientation = oldOrientation
+        }
+    }
+
     DisposableEffect(item.cid) {
         try {
             player.setEventListener { ev ->
@@ -201,6 +228,10 @@ private fun VlcBody(lib: Library, item: LibItem, onBack: () -> Unit) {
             Row(Modifier.align(Alignment.TopStart).fillMaxWidth().background(Color.Black.copy(alpha = 0.45f)).systemBarsPadding().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Retour", tint = Color.White) }
                 Text(item.title, color = Color.White, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                if (item.isVideo) IconButton(onClick = {
+                    landscape = !landscape
+                    activity?.requestedOrientation = if (landscape) android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                }) { Icon(Icons.Filled.ScreenRotation, if (landscape) "Revenir en vertical" else "Passer à l'horizontale", tint = if (landscape) Px.Accent else Color.White) }
                 if (item.isVideo) IconButton(onClick = { scaleIdx = (scaleIdx + 1) % SCALES.size; try { player.videoScale = SCALES[scaleIdx].first } catch (_: Exception) {}; toast(SCALES[scaleIdx].second) }) { Icon(Icons.Filled.AspectRatio, "Format de l'image", tint = Color.White) }
                 IconButton(onClick = { audioOpen = true }) { Icon(Icons.Filled.Audiotrack, "Piste audio", tint = Color.White) }
                 if (item.isVideo) IconButton(onClick = { subsOpen = true }) { Icon(Icons.Filled.ClosedCaption, "Sous-titres", tint = if (currentSub != "Aucun") Px.Accent else Color.White) }

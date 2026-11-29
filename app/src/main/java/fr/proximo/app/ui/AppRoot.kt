@@ -131,7 +131,8 @@ fun AppRoot(activity: MainActivity) {
             }
         },
     ) { pad ->
-        Box(Modifier.fillMaxSize().padding(pad).consumeWindowInsets(pad)) {
+        // Le lecteur vidéo prend tout l'écran (pas de marge pour les barres système, cachées pendant la lecture).
+        Box(Modifier.fillMaxSize().then(if (route == "libplay/{cid}") Modifier else Modifier.padding(pad).consumeWindowInsets(pad))) {
             NavHost(nav, startDestination = "radar") {
                 composable("radar") { RadarScreen(onOpenChat = { nav.navigate("chat/$it") }) }
                 composable("chats") { ChatsScreen(onOpen = { nav.navigate("chat/$it") }, onNewGroup = { nav.navigate("newgroup") }, onAdd = { nav.navigate("contacts") }) }
