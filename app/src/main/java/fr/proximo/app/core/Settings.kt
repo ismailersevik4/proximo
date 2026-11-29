@@ -46,6 +46,16 @@ class Settings private constructor(ctx: Context) {
         get() = p.getString("adminKey", null)
         set(v) { p.edit().apply { if (v == null) remove("adminKey") else putString("adminKey", v) }.apply(); bump() }
 
+    /** Serveur de quartier : ce téléphone montre la Bibliothèque comme un site web sur son Wi-Fi. */
+    var serverMode: Boolean
+        get() = p.getBoolean("serverMode", false)
+        set(v) { p.edit().putBoolean("serverMode", v).apply(); bump() }
+
+    /** Serveur de quartier : récupérer tout seul les fichiers partagés par les voisins (dans la place réservée). */
+    var serverAutoFetch: Boolean
+        get() = p.getBoolean("serverAutoFetch", true)
+        set(v) { p.edit().putBoolean("serverAutoFetch", v).apply(); bump() }
+
     /** Brouillon d'une discussion (texte tapé mais pas envoyé). */
     fun draft(chat: String): String = p.getString("draft_$chat", "") ?: ""
     fun setDraft(chat: String, text: String) { if (text.isBlank()) p.edit().remove("draft_$chat").apply() else p.edit().putString("draft_$chat", text.take(4000)).apply() }

@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0B1220">
+<title>Proximo · Bibliothèque du quartier</title>
+<!--
+  Page de la Bibliothèque Proximo, servie par un serveur de quartier (téléphone Android avec Proximo, ou Raspberry Pi).
+  Fonctionne sans Internet. Même fichier pour les deux serveurs (app/src/main/assets/web/index.html et raspberry/web/index.html).
+-->
+<style>
+  :root { --bg:#0B1220; --bar:#0F1A2E; --card:#132038; --card2:#1E293B; --accent:#22D3EE; --muted:#94A3B8; --warn:#FDE68A; --danger:#F87171; --ok:#34D399; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; background:var(--bg); color:#fff; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { position:sticky; top:0; z-index:5; background:var(--bar); padding:14px 16px 10px; padding-top:max(14px, env(safe-area-inset-top)); }
+  h1 { margin:0; font-size:22px; letter-spacing:.5px; }
+  h1 span { color:var(--accent); }
+  .sub { color:var(--muted); font-size:13px; margin-top:2px; }
+  .search { margin-top:10px; width:100%; padding:11px 14px; border-radius:12px; border:1px solid var(--card2); background:var(--card); color:#fff; font-size:16px; }
+  .chips { display:flex; gap:6px; overflow-x:auto; padding:10px 0 2px; scrollbar-width:none; }
+  .chip { flex:none; padding:7px 12px; border-radius:999px; background:var(--card); color:#fff; font-size:14px; border:0; cursor:pointer; }
+  .chip.on { background:var(--accent); color:var(--bg); font-weight:700; }
+  main { padding:12px; max-width:1100px; margin:0 auto; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(160px, 1fr)); gap:10px; }
+  .card { background:var(--card); border-radius:16px; overflow:hidden; cursor:pointer; display:flex; flex-direction:column; }
+  .thumb { aspect-ratio:16/10; background:var(--card2); display:flex; align-items:center; justify-content:center; font-size:42px; }
+  .thumb img { width:100%; height:100%; object-fit:cover; }
+  .info { padding:9px 10px 11px; }
+  .title { font-weight:700; font-size:14px; line-height:1.25; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  .meta { color:var(--muted); font-size:12px; margin-top:4px; }
+  .empty { text-align:center; color:var(--muted); padding:40px 20px; }
+  .empty b { color:#fff; display:block; font-size:17px; margin-bottom:6px; }
+  #detail { position:fixed; inset:0; background:rgba(0,0,0,.85); z-index:10; display:none; overflow-y:auto; }
+  #detail .box { max-width:900px; margin:0 auto; background:var(--bg); min-height:100%; padding-bottom:30px; }
+  #detail .top { display:flex; align-items:center; gap:8px; padding:10px; padding-top:max(10px, env(safe-area-inset-top)); background:var(--bar); position:sticky; top:0; }
+  #detail .top button { background:none; border:0; color:#fff; font-size:26px; cursor:pointer; padding:4px 10px; }
+  #detail .top div { font-weight:700; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  video, audio { width:100%; background:#000; display:block; }
+  video { max-height:70vh; }
+  .pad { padding:14px 16px; }
+  .btn { display:inline-block; margin:6px 6px 0 0; padding:12px 16px; border-radius:12px; background:var(--accent); color:var(--bg); font-weight:700; text-decoration:none; border:0; font-size:15px; cursor:pointer; }
+  .btn.alt { background:var(--card2); color:#fff; }
+  .btn.danger { background:var(--danger); color:#fff; }
+  .note { color:var(--warn); font-size:13px; margin-top:10px; }
+  .desc { color:#CBD5E1; font-size:15px; white-space:pre-wrap; margin-top:10px; }
+  .big { width:100%; max-height:45vh; object-fit:contain; background:var(--card2); display:block; }
+  footer { color:var(--muted); font-size:12px; text-align:center; padding:20px; }
+  #admin { background:var(--card); border-radius:16px; padding:14px; margin-bottom:12px; display:none; }
+  #admin input, #admin select { padding:10px; border-radius:10px; border:1px solid var(--card2); background:var(--bg); color:#fff; font-size:15px; margin:4px 0; width:100%; }
+  progress { width:100%; height:10px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Proximo <span>· Bibliothèque</span></h1>
+  <div class="sub" id="server">L'Internet du quartier, sans Internet</div>
+  <input class="search" id="q" type="search" placeholder="Chercher un titre, un auteur…" autocomplete="off">
+  <div class="chips" id="cats"></div>
+</header>
+<main>
+  <div id="admin">
+    <b>Ajouter des fichiers au serveur</b>
+    <div class="sub">Réservé à l'administrateur du serveur.</div>
+    <input id="code" type="password" placeholder="Code administrateur">
+    <select id="upcat"></select>
+    <input id="files" type="file" multiple>
+    <button class="btn" id="send">Envoyer</button>
+    <progress id="upprog" max="100" value="0" style="display:none"></progress>
+    <div class="sub" id="upmsg"></div>
+  </div>
+  <div class="grid" id="grid"></div>
+  <div class="empty" id="empty" style="display:none"></div>
+</main>
+<footer>Proximo — conçu et développé par Ismail Ersevik · Partage seulement ce que tu as le droit de partager.</footer>
+
+<div id="detail"><div class="box">
+  <div class="top"><button id="close" aria-label="Retour">‹</button><div id="dtitle"></div></div>
+  <div id="dmedia"></div>
+  <div class="pad" id="dinfo"></div>
+</div></div>
+
+<script>
+const CATS = [["film","Films","🎬"],["serie","Séries","📺"],["musique","Musique","🎵"],["revue","Revues","📰"],["livre","Livres","📚"],["cours","Cours","🎓"],["autre","Autres","📁"]];
+const emoji = c => (CATS.find(x => x[0] === c) || ["","","📁"])[2];
+const label = c => (CATS.find(x => x[0] === c) || ["","Autres"])[1];
+let items = [], cat = "", info = {}, admin = new URLSearchParams(location.search).has("admin");
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+function lang(l) { l = (l || "").toLowerCase(); return l.startsWith("fr") ? "fr" : (l.startsWith("tü") || l.startsWith("tu")) ? "tr" : l.startsWith("en") || l.startsWith("ang") ? "en" : l.startsWith("ar") || l.includes("عرب") ? "ar" : "und"; }
+function size(b) { return b >= 1e9 ? (b/1e9).toFixed(1).replace(".", ",") + " Go" : b >= 1e6 ? Math.round(b/1e6) + " Mo" : Math.max(1, Math.round(b/1e3)) + " Ko"; }
+function day(t) { return new Date(t).toLocaleDateString("fr-FR", { day:"numeric", month:"long", year:"numeric" }); }
+
+function chips() {
+  const all = [["", "Tout", ""]].concat(CATS);
+  $("cats").innerHTML = all.map(([c, l, e]) => `<button class="chip ${cat === c ? "on" : ""}" data-c="${c}">${e} ${l}</button>`).join("");
+  $("cats").querySelectorAll(".chip").forEach(b => b.onclick = () => { cat = b.dataset.c; chips(); render(); });
+}
+function render() {
+  const q = $("q").value.trim().toLowerCase();
+  const shown = items.filter(i => (!cat || i.cat === cat) && (!q || (i.titre + " " + (i.auteur || "") + " " + (i.desc || "")).toLowerCase().includes(q)));
+  $("grid").innerHTML = shown.map(i => `
+    <div class="card" data-id="${esc(i.id)}">
+      <div class="thumb">${i.vignette ? `<img loading="lazy" src="v/${encodeURIComponent(i.id)}" alt="">` : emoji(i.cat)}</div>
+      <div class="info"><div class="title">${esc(i.titre)}</div><div class="meta">${label(i.cat)} · ${size(i.taille)}${i.auteur ? " · " + esc(i.auteur) : ""}</div></div>
+    </div>`).join("");
+  $("grid").querySelectorAll(".card").forEach(c => c.onclick = () => open(c.dataset.id));
+  const e = $("empty");
+  e.style.display = shown.length ? "none" : "block";
+  e.innerHTML = items.length ? "<b>Rien ne correspond.</b>Essaie une autre catégorie ou un autre mot." : "<b>La Bibliothèque de ce serveur est vide pour l'instant.</b>Les fichiers partagés dans Proximo apparaîtront ici dès que le serveur les aura récupérés.";
+}
+function playable(i) {
+  const v = document.createElement(i.mime.startsWith("audio/") ? "audio" : "video");
+  return !!v.canPlayType && v.canPlayType(i.mime) !== "";
+}
+function open(id) {
+  const i = items.find(x => x.id === id); if (!i) return;
+  history.pushState({ d: id }, "", "#" + encodeURIComponent(id));
+  $("dtitle").textContent = i.titre;
+  const src = "f/" + encodeURIComponent(i.id);
+  let media = "";
+  if (i.mime.startsWith("video/")) {
+    media = `<video controls playsinline preload="metadata" ${i.vignette ? `poster="v/${encodeURIComponent(i.id)}"` : ""} src="${src}">` +
+      (i.st || []).map((s, k) => `<track kind="subtitles" src="s/${encodeURIComponent(s.id)}.vtt" srclang="${lang(s.langue)}" label="${esc(s.langue || "Sous-titres")}">`).join("") + `</video>`;
+  } else if (i.mime.startsWith("audio/")) {
+    media = (i.vignette ? `<img class="big" src="v/${encodeURIComponent(i.id)}" alt="">` : "") + `<audio controls preload="metadata" src="${src}"></audio>`;
+  } else if (i.vignette) media = `<img class="big" src="v/${encodeURIComponent(i.id)}" alt="">`;
+  $("dmedia").innerHTML = media;
+  let html = `<div style="font-size:20px;font-weight:700">${esc(i.titre)}</div>
+    <div class="meta">${emoji(i.cat)} ${label(i.cat)} · ${size(i.taille)}${i.auteur ? " · partagé par " + esc(i.auteur) : ""}${i.date ? " · " + day(i.date) : ""}</div>`;
+  if (i.desc) html += `<div class="desc">${esc(i.desc)}</div>`;
+  const isMedia = i.mime.startsWith("video/") || i.mime.startsWith("audio/");
+  if (isMedia && !playable(i)) html += `<div class="note">Ton navigateur ne sait peut-être pas lire ce format (${esc(i.mime)}). Télécharge le fichier et ouvre-le avec VLC.</div>`;
+  if (i.mime === "application/pdf") html += `<a class="btn" href="${src}" target="_blank">Ouvrir</a>`;
+  html += `<a class="btn ${isMedia || i.mime === "application/pdf" ? "alt" : ""}" href="${src}?dl=1">Télécharger</a>`;
+  if ((i.st || []).length) html += `<div class="meta" style="margin-top:10px">💬 Sous-titres : ${i.st.map(s => esc(s.langue || "?")).join(", ")} (bouton sous-titres du lecteur)</div>`;
+  if (admin && info.admin) html += `<button class="btn danger" id="del">Supprimer du serveur</button>`;
+  $("dinfo").innerHTML = html;
+  $("detail").style.display = "block"; document.body.style.overflow = "hidden";
+  const d = $("del"); if (d) d.onclick = async () => {
+    if (!confirm("Supprimer « " + i.titre + " » du serveur ?")) return;
+    const r = await fetch("api/fichier/" + encodeURIComponent(i.id), { method: "DELETE", headers: { "X-Code": $("code").value } });
+    if (r.ok) { close(); load(); } else alert("Code administrateur incorrect");
+  };
+}
+function close() {
+  $("dmedia").innerHTML = ""; $("detail").style.display = "none"; document.body.style.overflow = "";
+  if (location.hash) history.pushState({}, "", location.pathname + location.search);
+}
+$("close").onclick = close;
+window.onpopstate = e => { if (!(e.state && e.state.d)) { $("dmedia").innerHTML = ""; $("detail").style.display = "none"; document.body.style.overflow = ""; } };
+$("q").oninput = render;
+
+async function load() {
+  try {
+    info = await (await fetch("api/info")).json();
+    $("server").textContent = info.nom || "Serveur de quartier";
+    const r = await (await fetch("api/catalogue")).json();
+    items = r.items || [];
+  } catch (e) { $("server").textContent = "Serveur injoignable : vérifie que tu es bien connecté au Wi-Fi du quartier."; }
+  render();
+  if (location.hash.length > 1) { const id = decodeURIComponent(location.hash.slice(1)); if (items.find(x => x.id === id)) open(id); }
+  if (admin && info.admin) {
+    $("admin").style.display = "block";
+    $("upcat").innerHTML = CATS.map(([c, l]) => `<option value="${c}">${l}</option>`).join("");
+  }
+}
+// Envoi de fichiers (serveur Raspberry Pi) : un fichier à la fois, avec progression.
+$("send").onclick = async () => {
+  const files = [...$("files").files]; if (!files.length) return;
+  const p = $("upprog"); p.style.display = "block";
+  for (const [k, f] of files.entries()) {
+    $("upmsg").textContent = `Envoi ${k + 1}/${files.length} : ${f.name}`;
+    const ok = await new Promise(res => {
+      const x = new XMLHttpRequest();
+      x.open("PUT", "api/envoi?cat=" + encodeURIComponent($("upcat").value) + "&nom=" + encodeURIComponent(f.name));
+      x.setRequestHeader("X-Code", $("code").value);
+      x.upload.onprogress = e => { if (e.lengthComputable) p.value = e.loaded * 100 / e.total; };
+      x.onload = () => res(x.status === 200 ? true : x.status);
+      x.onerror = () => res(false);
+      x.send(f);
+    });
+    if (ok !== true) { $("upmsg").textContent = ok === 403 ? "Code administrateur incorrect" : "Envoi interrompu"; p.style.display = "none"; return; }
+  }
+  $("upmsg").textContent = "Envoi terminé ✓"; p.style.display = "none"; $("files").value = ""; load();
+};
+chips(); load();
+setInterval(() => { if ($("detail").style.display !== "block") load(); }, 60000);
+</script>
+</body>
+</html>

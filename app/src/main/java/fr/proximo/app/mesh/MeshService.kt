@@ -35,6 +35,7 @@ class MeshService : Service() {
     lateinit var updater: Updater
     lateinit var calls: CallManager
     lateinit var library: fr.proximo.app.library.Library
+    lateinit var server: fr.proximo.app.library.QuarterServer
     private var wakeLock: android.os.PowerManager.WakeLock? = null
     private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main)
 
@@ -58,6 +59,7 @@ class MeshService : Service() {
         updater = Updater(this, core)
         calls = CallManager(this, core)
         library = fr.proximo.app.library.Library(this, core)
+        server = fr.proximo.app.library.QuarterServer(this, library)
         core.handler = { f, from -> if (calls.handle(f, from) || updater.handle(f, from) || library.handle(f, from)) true else messenger.handle(f, from) }
         // Dès qu'une liaison de données est ouverte : échange des cartes (clés), offre de mise à jour et catalogue de la Bibliothèque.
         core.onLinkUp = { p -> messenger.onPeerAppeared(p); updater.onPeerAppeared(p); library.onPeerAppeared(p.id) }
@@ -67,9 +69,10 @@ class MeshService : Service() {
         core.setMode(appliedMode)
         core.start()
         // Un changement dans les réglages (mode de connexion, relais fixe) s'applique tout de suite, sans redémarrer le réseau.
-        scope.launch { Settings.get(this@MeshService).changes.collect { val e = effectiveMode(); if (e != appliedMode) { appliedMode = e; core.setMode(e) }; applyWakeLock() } }
+        scope.launch { Settings.get(this@MeshService).changes.collect { val e = effectiveMode(); if (e != appliedMode) { appliedMode = e; core.setMode(e) }; applyWakeLock(); kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { server.apply() } } }
         messenger.start()
         library.start()
+        server.apply()
         updater.startPeriodicOffers()
         // Garde le processeur éveillé pour le Bluetooth quand l'écran est éteint (les vieux téléphones coupent sinon).
         // En « Priorité batterie » sur Android 12 et plus, il n'est gardé que lorsqu'un téléphone est à portée : seul, le téléphone peut dormir.
@@ -127,6 +130,7 @@ class MeshService : Service() {
         if (::calls.isInitialized) try { calls.hangup() } catch (_: Exception) {}
         if (::messenger.isInitialized) messenger.stop()
         if (::updater.isInitialized) updater.stop()
+        if (::server.isInitialized) try { server.stop() } catch (_: Exception) {}
         if (::library.isInitialized) library.stop()
         if (::core.isInitialized) try { core.stop() } catch (_: Exception) {}
         if (running.value === this) running.value = null

@@ -300,6 +300,9 @@ class Library(private val ctx: Context, private val core: MeshCore) {
     /** Dernière demande de carte des morceaux d'un voisin qui n'a qu'une partie du fichier. */
     private val bitsAskedAt = ConcurrentHashMap<String, Long>()
 
+    /** Nombre de réceptions en cours. */
+    fun activeCount(): Int = active.size
+
     /** « Récupérer » : rend un message d'erreur, ou null si la réception commence. */
     fun download(cid: String): String? {
         val item = itemFor(cid) ?: return "Fichier inconnu"

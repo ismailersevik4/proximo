@@ -137,7 +137,7 @@ fun AppRoot(activity: MainActivity) {
                 composable("radar") { RadarScreen(onOpenChat = { nav.navigate("chat/$it") }) }
                 composable("chats") { ChatsScreen(onOpen = { nav.navigate("chat/$it") }, onNewGroup = { nav.navigate("newgroup") }, onAdd = { nav.navigate("contacts") }) }
                 composable("all") { ChatScreen(Db.ALL, onBack = null, onOpenContacts = { nav.navigate("contacts") }) }
-                composable("profile") { ProfileScreen(onContacts = { nav.navigate("contacts") }, onSettings = { nav.navigate("settings") }) }
+                composable("profile") { ProfileScreen(onContacts = { nav.navigate("contacts") }, onSettings = { nav.navigate("settings") }, onServer = { nav.navigate("server") }) }
                 composable("chat/{id}") { e -> ChatScreen(e.arguments?.getString("id") ?: Db.ALL, onBack = { nav.popBackStack() }, onOpenContacts = { nav.navigate("contacts") }) }
                 composable("contacts") { ContactsScreen(onBack = { nav.popBackStack() }, onOpenChat = { nav.navigate("chat/$it") }) }
                 composable("newgroup") { NewGroupScreen(onBack = { nav.popBackStack() }, onCreated = { nav.popBackStack(); nav.navigate("chat/$it") }) }
@@ -145,6 +145,7 @@ fun AppRoot(activity: MainActivity) {
                 composable("library") { LibraryScreen(onOpen = { nav.navigate("lib/$it") }, onModeration = { nav.navigate("moderation") }) }
                 composable("lib/{cid}") { e -> LibraryDetail(e.arguments?.getString("cid") ?: "", onBack = { nav.popBackStack() }, onPlay = { nav.navigate("libplay/$it") }) }
                 composable("libplay/{cid}") { e -> LibraryPlayer(e.arguments?.getString("cid") ?: "", onBack = { nav.popBackStack() }) }
+                composable("server") { ServerScreen(onBack = { nav.popBackStack() }) }
                 composable("moderation") { ModerationScreen(onBack = { nav.popBackStack() }, onOpen = { nav.navigate("lib/$it") }) }
             }
             UpdateBanner(Modifier.align(Alignment.TopCenter))
