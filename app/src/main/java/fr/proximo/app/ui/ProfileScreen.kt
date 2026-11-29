@@ -107,7 +107,8 @@ fun ProfileScreen(onContacts: () -> Unit, onSettings: () -> Unit) {
             MenuRow("Contacts et demandes", if (pending > 0) "$pending demande(s)" else "$nbContacts contact(s)", onContacts, highlight = pending > 0)
             val modeLabel = remember(tick) { when (settings.mode) { Modes.PORTEE -> "Priorité portée"; Modes.BATTERIE -> "Priorité batterie"; else -> "Normal" } }
             MenuRow("Mode de connexion", modeLabel, onSettings)
-            MenuRow("Réglages", "Sons, vocaux, inconnus, mises à jour…", onSettings, last = true)
+            MenuRow("Réglages", "Sons, vocaux, inconnus, mises à jour…", onSettings)
+            MenuRow("Partager Proximo", "Quick Share, Bluetooth…", { scope.launch { shareProximo(ctx) } }, last = true)
         }
         Spacer(Modifier.height(14.dp))
         val peersList by peersState()
@@ -151,4 +152,31 @@ fun MenuRow(title: String, value: String, onClick: () -> Unit, highlight: Boolea
         }
         if (!last) Box(Modifier.fillMaxWidth().height(1.dp).background(Px.Card2))
     }
+}
+
+/**
+ * « Partager Proximo » : envoie l'appli installée sur ce téléphone (Quick Share, Bluetooth, câble…) à un téléphone
+ * qui ne l'a pas encore. Le fichier est copié une fois par version dans le cache de l'appli.
+ */
+suspend fun shareProximo(ctx: android.content.Context) {
+    val ev = { t: String -> fr.proximo.app.mesh.MeshService.instance?.messenger?.event(t) }
+    val f = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        try {
+            val dir = java.io.File(ctx.cacheDir, "partage").also { it.mkdirs() }
+            val out = java.io.File(dir, "Proximo-${fr.proximo.app.BuildConfig.VERSION_NAME}.apk")
+            val src = java.io.File(ctx.applicationInfo.sourceDir)
+            if (!out.exists() || out.length() != src.length()) {
+                dir.listFiles()?.forEach { it.delete() } // les copies des anciennes versions partent
+                src.copyTo(out, overwrite = true)
+            }
+            out
+        } catch (e: Exception) { null }
+    }
+    if (f == null) { ev("Impossible de préparer l'appli à partager"); return }
+    val uri = androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f)
+    val send = android.content.Intent(android.content.Intent.ACTION_SEND).setType("application/vnd.android.package-archive")
+        .putExtra(android.content.Intent.EXTRA_STREAM, uri).addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    val chooser = android.content.Intent.createChooser(send, "Envoyer Proximo (Quick Share est le plus rapide)").addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+    openSafely(ctx, chooser)
+    ev("Sur l'autre téléphone : ouvre le fichier reçu et accepte l'installation")
 }
