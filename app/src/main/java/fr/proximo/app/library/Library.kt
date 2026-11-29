@@ -300,6 +300,24 @@ class Library(private val ctx: Context, private val core: MeshCore) {
     /** Dernière demande de carte des morceaux d'un voisin qui n'a qu'une partie du fichier. */
     private val bitsAskedAt = ConcurrentHashMap<String, Long>()
 
+    /** Les Pages du quartier (Skyblog) : pages, articles, commentaires, abonnements. */
+    val pages = Pages(ctx, this)
+
+    /**
+     * Enregistre une fiche. Pour une page, un article ou un commentaire, seule la version la plus récente de son
+     * auteur est gardée (une version plus ancienne qui arrive en retard est ignorée). Rend vrai si elle est nouvelle.
+     */
+    fun saveVersioned(r: LibRecord): Boolean {
+        if (r.kind !in LibRecords.VERSIONED) return db.saveRecord(r)
+        val old = db.versions(r.kind, r.subject, r.author)
+        if (old.any { it.second >= r.time }) return false
+        if (!db.saveRecord(r)) return false
+        old.forEach { db.removeRecord(it.first) }
+        return true
+    }
+    /** Publie une fiche que je viens de signer : enregistrée chez moi et donnée aux voisins. */
+    fun publish(r: LibRecord): Boolean { val ok = saveVersioned(r); if (ok) spread(listOf(r), except = null); return ok }
+
     /** Nombre de réceptions en cours. */
     fun activeCount(): Int = active.size
 
@@ -565,6 +583,7 @@ class Library(private val ctx: Context, private val core: MeshCore) {
             LibScope.CONTACTS -> h.author == me.id && msgDb.contact(peerId)?.accepted == true
             else -> !m.isHidden(h.subject) && !m.isBanned(h.author)
         }
+        "page", "post", "com" -> !m.isHidden(h.subject) && !m.isBanned(h.author)
         else -> true
     }
     private fun pushable(r: LibRecord, peerId: String, m: ModState) = pushable(LibRecordHead(r.id, r.kind, r.subject, r.author, r.scope), peerId, m)
@@ -643,10 +662,11 @@ class Library(private val ctx: Context, private val core: MeshCore) {
             if (db.hasRecord(r.id)) continue
             // Une fiche « Mes contacts » ne vient que de son auteur, en direct.
             if (r.kind == "item" && r.scope == LibScope.CONTACTS && r.author != peerId) continue
-            if (db.saveRecord(r)) {
+            if (saveVersioned(r)) {
                 fresh.add(r)
                 if (r.kind == "mod") modChanged = true
                 if (r.kind == "rep") newReports++
+                if (r.kind == "post") pages.onNewPost(r)
             }
         }
         if (modChanged) applyModeration()

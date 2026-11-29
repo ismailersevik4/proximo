@@ -41,7 +41,7 @@ data class LibLocal(
 }
 
 /** Base à part de la Bibliothèque (library.db) : la messagerie et sa base ne changent pas. */
-class LibraryDb private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 1) {
+class LibraryDb private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 2) {
     val changes = MutableStateFlow(0L)
     fun bump() { changes.update { it + 1 } }
     /** Change seulement quand les fiches changent (pas à chaque fichier reçu) : les caches du catalogue s'appuient dessus. */
@@ -53,8 +53,24 @@ class LibraryDb private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "libra
         db.execSQL("CREATE TABLE records(id TEXT PRIMARY KEY, kind TEXT, subject TEXT, author TEXT, t INTEGER, json TEXT, scope TEXT DEFAULT '')")
         db.execSQL("CREATE INDEX idx_rec_kind ON records(kind, subject)")
         db.execSQL("CREATE TABLE local(cid TEXT PRIMARY KEY, path TEXT, uri TEXT, size INTEGER, pieces INTEGER, bits BLOB, complete INTEGER, added INTEGER, paused INTEGER DEFAULT 0)")
+        db.execSQL("CREATE TABLE follows(author TEXT PRIMARY KEY, t INTEGER)")
     }
-    override fun onUpgrade(db: SQLiteDatabase, o: Int, n: Int) {}
+    override fun onUpgrade(db: SQLiteDatabase, o: Int, n: Int) {
+        if (o < 2) db.execSQL("CREATE TABLE IF NOT EXISTS follows(author TEXT PRIMARY KEY, t INTEGER)")
+    }
+
+    // ---------- versions (pages, articles, commentaires) ----------
+    /** (identifiant, heure) des versions d'une fiche de cet auteur. */
+    fun versions(kind: String, subject: String, author: String): List<Pair<String, Long>> =
+        q("SELECT id, t FROM records WHERE kind=? AND subject=? AND author=?", kind, subject, author) { it.getString(0) to it.getLong(1) }
+
+    // ---------- abonnements aux pages ----------
+    fun follows(): Set<String> = q("SELECT author FROM follows") { it.getString(0) }.toSet()
+    fun setFollow(author: String, on: Boolean) {
+        if (on) writableDatabase.execSQL("INSERT OR REPLACE INTO follows VALUES(?,?)", arrayOf<Any>(author, System.currentTimeMillis()))
+        else writableDatabase.delete("follows", "author=?", arrayOf(author))
+        bump()
+    }
 
     // ---------- fiches ----------
     fun hasRecord(id: String): Boolean = q("SELECT 1 FROM records WHERE id=?", id) { 1 }.isNotEmpty()

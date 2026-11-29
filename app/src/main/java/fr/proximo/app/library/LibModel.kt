@@ -87,16 +87,23 @@ object LibRecords {
         return LibRecord(idOf(kind, d, sig), kind, subjectOf(kind, data), data.optString("by", data.optString("a")), data.optLong("t"), json, if (kind == "item") data.optString("sc", LibScope.ALL) else "")
     }
 
-    private fun subjectOf(kind: String, d: JSONObject) = when (kind) { "item" -> d.optString("cid"); "rep" -> d.optString("c"); else -> d.optString("s") }
+    private fun subjectOf(kind: String, d: JSONObject) = when (kind) { "item" -> d.optString("cid"); "rep" -> d.optString("c"); "page" -> d.optString("pg"); "post", "com" -> d.optString("id"); else -> d.optString("s") }
+    /** Identifiant de la page d'un téléphone (une page par personne, comme un Skyblog). */
+    fun pageIdOf(authorId: String): String = Hex.enc(Crypto.sha256("proximo-page|$authorId".toByteArray()).copyOfRange(0, 16))
+    /** Les fiches qui ont des versions : seule la plus récente de chaque auteur compte. */
+    val VERSIONED = setOf("page", "post", "com")
+    val PAGE_CATS = listOf("services" to "Services", "troc" to "Troc et dons", "infos" to "Infos du quartier", "asso" to "Associations", "boutique" to "Boutiques", "blog" to "Blogs")
+    private fun photosOk(a: org.json.JSONArray?, max: Int) = a == null || (a.length() <= max && (0 until a.length()).all { a.optString(it).length in 1..70_000 })
 
     /**
      * Vérifie une fiche reçue : signature, auteur = empreinte de la clé jointe, champs attendus et tailles raisonnables.
      * Rend null si quelque chose ne va pas. (L'autorité d'un modérateur est vérifiée à part, dans [ModState].)
      */
     fun verify(json: String, now: Long): LibRecord? = try {
-        if (json.length > 24_000) null else {
+        if (json.length > 260_000) null else {
             val o = JSONObject(json)
             val kind = o.getString("k"); val d = o.getString("d")
+            if (kind !in VERSIONED && json.length > 24_000) throw IllegalArgumentException("trop gros")
             val pub = B64.dec(o.getString("pk")); val sig = B64.dec(o.getString("s"))
             val data = JSONObject(d)
             val signer = Identity.idOf(pub)
@@ -108,6 +115,13 @@ object LibRecords {
                     // Sous-titres : rattachés à une vidéo, et petits.
                     (!data.has("for") || (HEX32.matches(data.optString("for")) && data.optLong("s") <= Library.SUB_MAX_BYTES))
                 "rep" -> data.optString("by") == signer && HEX32.matches(data.optString("c")) && data.optString("r").length <= 200
+                // Pages (Skyblog du quartier) : une page par téléphone, des articles et des commentaires, tous signés par leur auteur.
+                "page" -> data.optString("a") == signer && data.optString("pg") == pageIdOf(signer) && data.optString("n").length in 1..80 &&
+                    data.optString("ds").length <= 3000 && data.optString("ct").length <= 300 && data.optString("li").length <= 120 &&
+                    PAGE_CATS.any { it.first == data.optString("c") } && (data.optString("cv").length <= 70_000)
+                "post" -> data.optString("a") == signer && HEX32.matches(data.optString("id")) && data.optString("pg") == pageIdOf(signer) &&
+                    data.optString("n").length <= 120 && data.optString("tx").length <= 6000 && photosOk(data.optJSONArray("ph"), 3)
+                "com" -> data.optString("a") == signer && HEX32.matches(data.optString("id")) && HEX32.matches(data.optString("po")) && data.optString("tx").length <= 600
                 "mod" -> data.optString("by") == signer && data.optString("a") in ACTIONS && data.optString("s").isNotBlank() &&
                     (data.optString("a") !in ADMIN_ONLY || pub.contentEquals(ADMIN_PUB)) &&
                     // Nomination : la clé du modérateur est jointe, et son empreinte doit être l'identifiant nommé.

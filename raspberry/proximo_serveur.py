@@ -225,7 +225,7 @@ class Gestion(BaseHTTPRequestHandler):
         with verrou:
             par_id, st, items = catalogue["par_id"], catalogue["st"], catalogue["items"]
         if chemin == "/api/info":
-            return self.json({"nom": NOM, "type": "raspberry", "fichiers": len(items), "admin": bool(code_admin())})
+            return self.json({"nom": NOM, "type": "raspberry", "fichiers": len(items), "admin": bool(code_admin()), "pages": False})
         if chemin == "/api/catalogue":
             return self.json({"items": [public(i) for i in items]})
         m = re.fullmatch(r"/v/([0-9a-f]{24})", chemin)

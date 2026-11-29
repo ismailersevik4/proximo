@@ -4,7 +4,7 @@ Messagerie Android **sans Internet** : les téléphones se parlent directement e
 
 Conçu et développé par **Ismail Ersevik**.
 
-## Ce que fait l'appli (version 1.9.0, APK 24)
+## Ce que fait l'appli (version 1.10.0, APK 25)
 
 - **Radar** : les téléphones Proximo à portée, avec distance approximative, ceux déjà en contact et les inconnus (« ? »).
 - **Contacts** : ajout depuis le radar, par QR code ou par code `PRX-XXXX-XXXX` (l'ajout se fait dès que les deux téléphones sont à portée).
@@ -25,6 +25,7 @@ Conçu et développé par **Ismail Ersevik**.
 - **Appels vocaux** (bêta) chiffrés de bout en bout, en Wi-Fi direct, en direct ou via un voisin relais (2 sauts).
 - **Vidéos courtes** (15 s, 3,5 Mo max), uniquement par Wi-Fi direct, un relais au maximum.
 - **Messages en attente** : ce qui ne peut pas partir est gardé et part dès qu'un voisin apparaît.
+- **Pages du quartier** (Bibliothèque → Pages, 1.10.0) : comme les Skyblog d'avant, chacun a sa page (Services, Troc et dons, Infos du quartier, Associations, Boutiques, Blogs) avec photo de couverture, présentation, lieu et contact, y publie des articles (jusqu'à 3 photos), les autres commentent et s'abonnent (notification à chaque nouvel article). Annuaire par catégorie, recherche, fil des derniers articles. Tout est signé par son auteur et circule de voisin en voisin ; une modification remplace l'ancienne version partout ; signalements et modération comme la Bibliothèque. Visibles aussi sur le serveur de quartier.
 - **Serveur de quartier** (Profil, 1.9.0) : ce téléphone montre la Bibliothèque comme un site web à tous ceux qui sont sur son Wi-Fi (qu'il peut créer lui-même), même sans Proximo et même sur iPhone : lecture des films et de la musique dans le navigateur, sous-titres, téléchargements. Seuls les fichiers « Tout le monde » entièrement sur le téléphone sont visibles. Il peut récupérer tout seul les fichiers partagés par les voisins. Même page que le serveur Raspberry Pi (dossier `raspberry/`).
 - **Partager Proximo** (Profil, 1.8.1) : envoie l'appli installée à un téléphone qui ne l'a pas encore (Quick Share, Bluetooth classique…).
 - **Mises à jour** depuis l'appli : par Internet (Releases GitHub) ou **de téléphone à téléphone** par Wi-Fi direct, avec secours Bluetooth (lent, reprise automatique).

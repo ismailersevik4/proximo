@@ -186,7 +186,7 @@ class QuarterServer(private val ctx: Context, private val lib: Library) {
             val path = URLDecoder.decode(full.substringBefore('?'), "UTF-8")
             val query = full.substringAfter('?', "")
             when {
-                path == "/api/info" -> json(out, JSONObject().put("nom", "Serveur de quartier de ${me.name}").put("type", "android").put("fichiers", webItems().size).put("admin", false), method)
+                path == "/api/info" -> json(out, JSONObject().put("nom", "Serveur de quartier de ${me.name}").put("type", "android").put("fichiers", webItems().size).put("admin", false).put("pages", true), method)
                 path == "/api/catalogue" -> {
                     val arr = JSONArray()
                     for (e in webItems()) {
@@ -196,6 +196,29 @@ class QuarterServer(private val ctx: Context, private val lib: Library) {
                             .put("auteur", it.authorName).put("date", it.time).put("desc", it.desc).put("vignette", it.thumb != null).put("st", st))
                     }
                     json(out, JSONObject().put("items", arr), method)
+                }
+                path == "/api/pages" -> {
+                    val pg = lib.pages
+                    val arr = JSONArray()
+                    for (p in pg.pages()) {
+                        val posts = JSONArray()
+                        for (a in pg.posts(p.id).take(50)) {
+                            val coms = JSONArray(); pg.comments(a.id).forEach { c -> coms.put(JSONObject().put("auteur", c.authorName).put("texte", c.text).put("date", c.time)) }
+                            posts.put(JSONObject().put("id", a.id).put("titre", a.title).put("texte", a.text).put("date", a.time).put("photos", a.photos.size).put("coms", coms))
+                        }
+                        arr.put(JSONObject().put("id", p.id).put("titre", p.title).put("cat", p.cat).put("lieu", p.place).put("contact", p.contact).put("desc", p.desc)
+                            .put("auteur", p.authorName).put("date", p.time).put("couverture", p.cover != null).put("articles", posts))
+                    }
+                    json(out, JSONObject().put("pages", arr), method)
+                }
+                path.startsWith("/pc/") -> {
+                    val img = lib.pages.page(path.removePrefix("/pc/"))?.cover
+                    if (img == null) respond(out, "404 Not Found", "text/plain", ByteArray(0), method) else respond(out, "200 OK", "image/jpeg", img, method)
+                }
+                path.startsWith("/pp/") -> {
+                    val parts2 = path.removePrefix("/pp/").split("/")
+                    val img = lib.pages.post(parts2.getOrElse(0) { "" })?.photos?.getOrNull(parts2.getOrElse(1) { "0" }.toIntOrNull() ?: 0)
+                    if (img == null) respond(out, "404 Not Found", "text/plain", ByteArray(0), method) else respond(out, "200 OK", "image/jpeg", img, method)
                 }
                 path.startsWith("/v/") -> {
                     val cid = path.removePrefix("/v/")

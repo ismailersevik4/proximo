@@ -89,8 +89,11 @@ fun AppRoot(activity: MainActivity) {
             // Déjà sur cette discussion : on ne l'empile pas une deuxième fois.
             val cur = nav.currentBackStackEntry
             val plain = c == "contacts" || c == "moderation"
-            val already = if (plain) cur?.destination?.route == c else cur?.destination?.route == "chat/{id}" && cur.arguments?.getString("id") == c
-            if (!already) nav.navigate(if (plain) c else "chat/$c") { launchSingleTop = true }
+            if (c.startsWith("page:")) nav.navigate("page/${c.removePrefix("page:")}") { launchSingleTop = true }
+            else {
+                val already = if (plain) cur?.destination?.route == c else cur?.destination?.route == "chat/{id}" && cur.arguments?.getString("id") == c
+                if (!already) nav.navigate(if (plain) c else "chat/$c") { launchSingleTop = true }
+            }
         }
     }
 
@@ -142,11 +145,15 @@ fun AppRoot(activity: MainActivity) {
                 composable("contacts") { ContactsScreen(onBack = { nav.popBackStack() }, onOpenChat = { nav.navigate("chat/$it") }) }
                 composable("newgroup") { NewGroupScreen(onBack = { nav.popBackStack() }, onCreated = { nav.popBackStack(); nav.navigate("chat/$it") }) }
                 composable("settings") { SettingsScreen(onBack = { nav.popBackStack() }) }
-                composable("library") { LibraryScreen(onOpen = { nav.navigate("lib/$it") }, onModeration = { nav.navigate("moderation") }) }
+                composable("library") { LibraryScreen(onOpen = { nav.navigate("lib/$it") }, onModeration = { nav.navigate("moderation") }, onOpenPage = { nav.navigate("page/$it") }, onOpenPost = { nav.navigate("post/$it") }, onEditMyPage = { nav.navigate("mypage") }) }
+                composable("page/{id}") { e -> PageScreen(e.arguments?.getString("id") ?: "", onBack = { nav.popBackStack() }, onOpenPost = { nav.navigate("post/$it") }, onNewPost = { nav.navigate("postedit/new") }, onEditPage = { nav.navigate("mypage") }, onChat = { nav.navigate("chat/$it") }) }
+                composable("post/{id}") { e -> PostScreen(e.arguments?.getString("id") ?: "", onBack = { nav.popBackStack() }, onOpenPage = { nav.navigate("page/$it") }, onEdit = { nav.navigate("postedit/$it") }) }
+                composable("mypage") { EditPageScreen(onBack = { nav.popBackStack() }, onSaved = { id -> nav.popBackStack(); nav.navigate("page/$id") { launchSingleTop = true } }) }
+                composable("postedit/{id}") { e -> val id = e.arguments?.getString("id")?.takeIf { it != "new" }; EditPostScreen(id, onBack = { nav.popBackStack() }, onSaved = { pid -> nav.popBackStack(); if (id == null) nav.navigate("post/$pid") }) }
                 composable("lib/{cid}") { e -> LibraryDetail(e.arguments?.getString("cid") ?: "", onBack = { nav.popBackStack() }, onPlay = { nav.navigate("libplay/$it") }) }
                 composable("libplay/{cid}") { e -> LibraryPlayer(e.arguments?.getString("cid") ?: "", onBack = { nav.popBackStack() }) }
                 composable("server") { ServerScreen(onBack = { nav.popBackStack() }) }
-                composable("moderation") { ModerationScreen(onBack = { nav.popBackStack() }, onOpen = { nav.navigate("lib/$it") }) }
+                composable("moderation") { ModerationScreen(onBack = { nav.popBackStack() }, onOpen = { nav.navigate("lib/$it") }, onOpenPage = { nav.navigate("page/$it") }) }
             }
             UpdateBanner(Modifier.align(Alignment.TopCenter))
             EventToast(Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp))

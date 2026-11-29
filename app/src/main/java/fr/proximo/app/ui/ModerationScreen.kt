@@ -45,6 +45,8 @@ private data class ModView(
     val allowed: Boolean,
     val reports: List<Pair<PendingReport, LibItem?>>,
     val hidden: List<Triple<String, LibItem?, String>>,
+    /** Pages, articles et commentaires : identifiant -> (description, page à ouvrir). */
+    val described: Map<String, Pair<String, String>>,
     val banned: List<Pair<String, String>>,
     val moderators: List<Moderator>,
     val candidates: List<Pair<String, String>>,
@@ -52,7 +54,7 @@ private data class ModView(
 
 /** Écran du super admin et des modérateurs : signalements, fichiers masqués, auteurs bloqués, modérateurs. */
 @Composable
-fun ModerationScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
+fun ModerationScreen(onBack: () -> Unit, onOpen: (String) -> Unit, onOpenPage: (String) -> Unit = {}) {
     val svc by serviceState()
     val lib = svc?.library
     val scope = rememberCoroutineScope()
@@ -72,6 +74,7 @@ fun ModerationScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
             reports = m.pending.map { it to item(it.cid) },
             hidden = m.hidden.entries.sortedByDescending { it.value.first }.map { Triple(it.key, item(it.key), it.value.second) },
             banned = m.banned.entries.sortedByDescending { it.value.first }.map { it.key to it.value.second },
+            described = (m.pending.map { it.cid } + m.hidden.keys).associateWith { l.pages.describe(it) }.filterValues { it != null }.mapValues { it.value!! },
             moderators = mods,
             candidates = contacts.filter { it.id !in modIds && it.sigPub.size == 32 }.map { it.id to it.name },
         )
@@ -101,7 +104,7 @@ fun ModerationScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 if (it != null) { LibThumb(it, 52.dp); Spacer(Modifier.width(10.dp)) }
                                 Column(Modifier.weight(1f)) {
-                                    Text(it?.title ?: "Fichier pas encore connu ici", color = Color.White, fontWeight = FontWeight.Bold)
+                                    Text(it?.title ?: v.described[r.cid]?.first ?: "Contenu pas encore connu ici", color = Color.White, fontWeight = FontWeight.Bold)
                                     if (it != null) Text("par ${it.authorName} · ${sizeText(it.size)}", color = Px.Muted, fontSize = 12.sp)
                                 }
                             }
@@ -110,6 +113,7 @@ fun ModerationScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
                             if (r.reasons.size > 5) Text("… et ${r.reasons.size - 5} autre(s)", color = Px.Muted, fontSize = 12.sp)
                             Row {
                                 if (it != null) TextButton(onClick = { onOpen(r.cid) }) { Text("Voir") }
+                                else v.described[r.cid]?.second?.takeIf { p -> p.isNotBlank() }?.let { p -> TextButton(onClick = { onOpenPage(p) }) { Text("Voir la page") } }
                                 TextButton(onClick = { hideCid = r.cid }) { Text("Masquer", color = Px.Danger) }
                                 TextButton(onClick = { act({ lib.dismiss(r.cid) }, "Signalement rejeté") }) { Text("Rejeter", color = Px.Muted) }
                             }
@@ -121,7 +125,7 @@ fun ModerationScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
                     if (v.hidden.isEmpty()) Empty("Aucun fichier masqué.")
                     v.hidden.forEach { (cid, it, why) ->
                         Card {
-                            Text(it?.title ?: "Fichier $cid".take(24), color = Color.White, fontWeight = FontWeight.Bold)
+                            Text(it?.title ?: v.described[cid]?.first ?: "Contenu ${cid.take(8)}", color = Color.White, fontWeight = FontWeight.Bold)
                             if (why.isNotBlank()) Text("Raison : $why", color = Px.Muted, fontSize = 12.sp)
                             TextButton(onClick = { act({ lib.unhide(cid) }, "Fichier réaffiché pour tout le monde") }) { Text("Réafficher") }
                         }
