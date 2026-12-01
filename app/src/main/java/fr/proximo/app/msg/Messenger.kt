@@ -68,7 +68,7 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
         }
         /** Aperçu d'un message sur une ligne (pour une réponse ou une réaction). */
         fun previewOf(m: Message): String = when (m.kind) {
-            Message.PHOTO -> "📷 Photo"; Message.VOICE -> "🎤 Vocal"; Message.VIDEO -> "🎬 Vidéo"; Message.LOC -> "📍 Position"; Message.SOS -> "🆘 SOS"; Message.WIZZ -> "👋 Wizz"
+            Message.PHOTO -> "📷 Photo"; Message.VOICE -> "🎤 Vocal"; Message.VIDEO -> "🎬 Vidéo"; Message.LOC -> "📍 Position"; Message.SOS -> "🆘 SOS"; Message.WIZZ -> "👋 Wizz"; Message.GAME -> "🎮 Jeu"
             else -> (splitQuote(m.body)?.second ?: m.body).replace('\n', ' ').trim()
         }.let { if (it.length > 70) cut(it, 70) + "…" else it }
         /** Coupe un texte sans casser un émoji en deux. */
@@ -113,6 +113,10 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
     // =============== côté utilisateur ===============
 
     fun sendText(chat: String, text: String) = sendMessage(chat, Message.TEXT, text.trim().take(4000), null)
+    /** Coup de jeu : chiffré, relayé et accusé comme un message ; `text` s'affiche seulement sur les versions trop anciennes pour jouer. */
+    fun sendGame(chat: String, text: String, data: ByteArray) = sendMessage(chat, Message.GAME, text, data)
+    /** Notification pour une partie de jeu (ouvre la partie). */
+    fun notifyGame(title: String, text: String, gameId: String) = notify(title, text, "game:$gameId", false)
     fun sendPhoto(chat: String, jpeg: ByteArray) = sendMessage(chat, Message.PHOTO, "", jpeg)
     fun sendVoice(chat: String, audio: ByteArray, seconds: Int) = sendMessage(chat, Message.VOICE, seconds.toString(), audio)
     /** Vidéo courte : uniquement par Wi-Fi direct, un seul relais au maximum. */
@@ -188,9 +192,9 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
                 Frame(Frame.DM, ttl, 0, flags, fid, core.myIdBytes(), to, Crypto.sealFor(c.dhPub, inner, fid + core.myIdBytes() + to))
             }
         }
-        val file = blob?.let { saveBlob(mid, kind, it) }
+        val file = if (kind == Message.GAME) null else blob?.let { saveBlob(mid, kind, it) }
         // L'invitation de groupe est une trame technique : elle ne s'affiche pas comme un message (elle montrait la clé du groupe en clair).
-        if (kind != GINV && kind != GBYE && kind != Message.REACT) db.saveMessage(Message(mid, chat, me.id, true, kind, body, file, time, Message.PENDING, true, ""))
+        if (kind != GINV && kind != GBYE && kind != Message.REACT && kind != Message.GAME) db.saveMessage(Message(mid, chat, me.id, true, kind, body, file, time, Message.PENDING, true, ""))
         frame?.let { core.send(it) }
     }
 
@@ -776,6 +780,8 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
         val body = inn.json.optString("b")
         // Une réaction s'accroche au message visé : elle n'est pas enregistrée comme un message.
         if (kind == Message.REACT) { onReaction(chat, from, senderName, body); return }
+        // Un coup de jeu va à sa partie (jamais dans « Tout le monde »).
+        if (kind == Message.GAME) { if (chat != Db.ALL) inn.blob?.let { fr.proximo.app.mesh.MeshService.instance?.games?.onMessage(chat, from, senderName, it) }; return }
         val file = inn.blob?.let { saveBlob(mid, kind, it) }
         val isOpen = isShowing(chat)
         val route = if (f.hops == 0) "direct" else "${f.hops} saut(s)"

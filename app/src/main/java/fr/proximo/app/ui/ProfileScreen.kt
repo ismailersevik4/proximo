@@ -55,7 +55,7 @@ fun qrBitmap(text: String, size: Int = 600): Bitmap {
 }
 
 @Composable
-fun ProfileScreen(onContacts: () -> Unit, onSettings: () -> Unit, onServer: () -> Unit = {}) {
+fun ProfileScreen(onContacts: () -> Unit, onSettings: () -> Unit, onServer: () -> Unit = {}, onGames: () -> Unit = {}) {
     val ctx = LocalContext.current
     val me = remember { Identity.get(ctx) }
     var name by remember { mutableStateOf(me.name) }
@@ -108,6 +108,7 @@ fun ProfileScreen(onContacts: () -> Unit, onSettings: () -> Unit, onServer: () -
             val modeLabel = remember(tick) { when (settings.mode) { Modes.PORTEE -> "Priorité portée"; Modes.BATTERIE -> "Priorité batterie"; else -> "Normal" } }
             MenuRow("Mode de connexion", modeLabel, onSettings)
             MenuRow("Réglages", "Sons, vocaux, inconnus, mises à jour…", onSettings)
+            MenuRow("Jeux", "Morpion, puissance 4, tavla, quiz", onGames)
             MenuRow("Serveur de quartier", if (remember(tick) { settings.serverMode }) "Allumé" else "Éteint", onServer)
             MenuRow("Partager Proximo", "Quick Share, Bluetooth…", { scope.launch { shareProximo(ctx) } }, last = true)
         }

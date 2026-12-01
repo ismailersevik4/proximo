@@ -5,8 +5,8 @@ plugins {
 }
 
 // Version de l'appli : à augmenter à chaque nouvelle APK (versionCode +1).
-val appVersionCode = 25
-val appVersionName = "1.10.0"
+val appVersionCode = 26
+val appVersionName = "1.11.0"
 
 android {
     namespace = "fr.proximo.app"
@@ -62,5 +62,6 @@ dependencies {
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
     // Moteur de VLC (LGPL 2.1) : lit tous les formats vidéo et audio, et les sous-titres.
+    testImplementation("junit:junit:4.13.2")
     implementation("org.videolan.android:libvlc-all:3.7.2") { exclude(group = "org.jetbrains.kotlin"); exclude(group = "androidx.legacy") }
 }

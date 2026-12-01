@@ -90,6 +90,7 @@ fun AppRoot(activity: MainActivity) {
             val cur = nav.currentBackStackEntry
             val plain = c == "contacts" || c == "moderation"
             if (c.startsWith("page:")) nav.navigate("page/${c.removePrefix("page:")}") { launchSingleTop = true }
+            else if (c.startsWith("game:")) nav.navigate("game/${c.removePrefix("game:")}") { launchSingleTop = true }
             else {
                 val already = if (plain) cur?.destination?.route == c else cur?.destination?.route == "chat/{id}" && cur.arguments?.getString("id") == c
                 if (!already) nav.navigate(if (plain) c else "chat/$c") { launchSingleTop = true }
@@ -140,8 +141,8 @@ fun AppRoot(activity: MainActivity) {
                 composable("radar") { RadarScreen(onOpenChat = { nav.navigate("chat/$it") }) }
                 composable("chats") { ChatsScreen(onOpen = { nav.navigate("chat/$it") }, onNewGroup = { nav.navigate("newgroup") }, onAdd = { nav.navigate("contacts") }) }
                 composable("all") { ChatScreen(Db.ALL, onBack = null, onOpenContacts = { nav.navigate("contacts") }) }
-                composable("profile") { ProfileScreen(onContacts = { nav.navigate("contacts") }, onSettings = { nav.navigate("settings") }, onServer = { nav.navigate("server") }) }
-                composable("chat/{id}") { e -> ChatScreen(e.arguments?.getString("id") ?: Db.ALL, onBack = { nav.popBackStack() }, onOpenContacts = { nav.navigate("contacts") }) }
+                composable("profile") { ProfileScreen(onContacts = { nav.navigate("contacts") }, onSettings = { nav.navigate("settings") }, onServer = { nav.navigate("server") }, onGames = { nav.navigate("games") }) }
+                composable("chat/{id}") { e -> ChatScreen(e.arguments?.getString("id") ?: Db.ALL, onBack = { nav.popBackStack() }, onOpenContacts = { nav.navigate("contacts") }, onGames = { nav.navigate("games/$it") }) }
                 composable("contacts") { ContactsScreen(onBack = { nav.popBackStack() }, onOpenChat = { nav.navigate("chat/$it") }) }
                 composable("newgroup") { NewGroupScreen(onBack = { nav.popBackStack() }, onCreated = { nav.popBackStack(); nav.navigate("chat/$it") }) }
                 composable("settings") { SettingsScreen(onBack = { nav.popBackStack() }) }
@@ -153,6 +154,9 @@ fun AppRoot(activity: MainActivity) {
                 composable("lib/{cid}") { e -> LibraryDetail(e.arguments?.getString("cid") ?: "", onBack = { nav.popBackStack() }, onPlay = { nav.navigate("libplay/$it") }) }
                 composable("libplay/{cid}") { e -> LibraryPlayer(e.arguments?.getString("cid") ?: "", onBack = { nav.popBackStack() }) }
                 composable("server") { ServerScreen(onBack = { nav.popBackStack() }) }
+                composable("games") { GamesScreen(onBack = { nav.popBackStack() }, onOpen = { nav.navigate("game/$it") }) }
+                composable("games/{chat}") { e -> GamesScreen(onBack = { nav.popBackStack() }, onOpen = { id -> nav.popBackStack(); nav.navigate("game/$id") }, presetChat = e.arguments?.getString("chat")) }
+                composable("game/{id}") { e -> GameScreen(e.arguments?.getString("id") ?: "", onBack = { nav.popBackStack() }, onOpen = { id -> nav.popBackStack(); nav.navigate("game/$id") }) }
                 composable("moderation") { ModerationScreen(onBack = { nav.popBackStack() }, onOpen = { nav.navigate("lib/$it") }, onOpenPage = { nav.navigate("page/$it") }) }
             }
             UpdateBanner(Modifier.align(Alignment.TopCenter))

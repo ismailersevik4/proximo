@@ -36,6 +36,7 @@ class MeshService : Service() {
     lateinit var calls: CallManager
     lateinit var library: fr.proximo.app.library.Library
     lateinit var server: fr.proximo.app.library.QuarterServer
+    lateinit var games: fr.proximo.app.game.Games
     private var wakeLock: android.os.PowerManager.WakeLock? = null
     private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main)
 
@@ -60,6 +61,7 @@ class MeshService : Service() {
         calls = CallManager(this, core)
         library = fr.proximo.app.library.Library(this, core)
         server = fr.proximo.app.library.QuarterServer(this, library)
+        games = fr.proximo.app.game.Games(this, messenger)
         core.handler = { f, from -> if (calls.handle(f, from) || updater.handle(f, from) || library.handle(f, from)) true else messenger.handle(f, from) }
         // Dès qu'une liaison de données est ouverte : échange des cartes (clés), offre de mise à jour et catalogue de la Bibliothèque.
         core.onLinkUp = { p -> messenger.onPeerAppeared(p); updater.onPeerAppeared(p); library.onPeerAppeared(p.id) }

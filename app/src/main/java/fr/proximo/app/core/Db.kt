@@ -38,6 +38,8 @@ data class Message(
         const val TEXT = "text"; const val PHOTO = "photo"; const val VOICE = "voice"; const val VIDEO = "video"; const val LOC = "loc"; const val SOS = "sos"; const val SYS = "sys"; const val WIZZ = "wizz"
         /** Réaction à un message (👍…) : n'est pas affichée comme un message, elle s'accroche au message visé. */
         const val REACT = "react"
+        /** Coup de jeu (morpion, puissance 4, tavla, quiz) : n'est pas affiché comme un message, il va à la partie. */
+        const val GAME = "game"
     }
 }
 

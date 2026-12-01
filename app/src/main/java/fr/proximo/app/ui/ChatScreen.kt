@@ -92,7 +92,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 @Composable
-fun ChatScreen(chat: String, onBack: (() -> Unit)?, onOpenContacts: () -> Unit) {
+fun ChatScreen(chat: String, onBack: (() -> Unit)?, onOpenContacts: () -> Unit, onGames: (String) -> Unit = {}) {
     val ctx = LocalContext.current
     val svc by serviceState()
     val db = remember { Db.get(ctx) }
@@ -237,6 +237,7 @@ fun ChatScreen(chat: String, onBack: (() -> Unit)?, onOpenContacts: () -> Unit) 
                 IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "Menu", tint = Color.White) }
                 DropdownMenu(menu, { menu = false }) {
                     if (group != null) DropdownMenuItem(text = { Text("Membres du groupe (${group!!.members.size})") }, onClick = { menu = false; membersDialog = true })
+                    if (!isAll && (group != null || contact?.accepted == true)) DropdownMenuItem(text = { Text(if (group != null) "🎮 Lancer un quiz" else "🎮 Jouer ensemble") }, onClick = { menu = false; onGames(chat) })
                     if (!isAll && group == null && contact?.accepted == true) DropdownMenuItem(text = { Text("Tester la liaison") }, onClick = { menu = false; svc?.messenger?.let { m -> Thread { m.testLink(chat) }.start() } })
                     DropdownMenuItem(text = { Text("Effacer la discussion") }, onClick = { menu = false; clearDialog = true })
                     if (!isAll && group == null && contact?.blocked != true) DropdownMenuItem(text = { Text(if (contact != null) "Bloquer ce contact" else "Bloquer ce téléphone", color = Px.Danger) }, onClick = { menu = false; blockDialog = true })
