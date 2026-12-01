@@ -104,18 +104,24 @@ class Games(private val ctx: Context, private val messenger: Messenger) {
     fun resign(id: String) {
         val g = game(id) ?: return
         if (g.status == "over") return
+        if (g.o.optInt("v") == 2) { resignV2(g); return }
         val idx = g.players.indexOf(me.id); if (idx < 0) return
         db.save(g.copy(o = JSONObject(g.o.toString()).put("st", "over").put("wi", 1 - idx).put("why", "abandon"), updated = System.currentTimeMillis()))
         send(g.chat, JSONObject().put("g", id).put("ty", g.type).put("a", "resign"), "🎮 Partie abandonnée")
     }
     /** Revanche : nouvelle invitation au même jeu, avec le même adversaire. */
-    fun rematch(id: String): String? { val g = game(id) ?: return null; val other = g.players.firstOrNull { it != me.id } ?: return null; return invite(g.type, other) }
+    fun rematch(id: String): String? {
+        val g = game(id) ?: return null
+        if (g.o.optInt("v") == 2) return if (g.type == Pendu.type) null else createLobby(g.type, g.chat)
+        val other = g.players.firstOrNull { it != me.id } ?: return null; return invite(g.type, other)
+    }
 
     // =============== jouer ===============
     /** Mon coup : vérifié avec les règles, enregistré, puis envoyé. Rend false s'il n'est pas permis. */
     fun play(id: String, move: String): Boolean {
         val g = game(id) ?: return false
         if (g.status != "play") return false
+        if (g.o.optInt("v") == 2) return playV2(g, move)
         val idx = g.players.indexOf(me.id)
         if (idx != g.turn) return false
         val next = applyMove(g, idx, move) ?: return false
@@ -187,6 +193,7 @@ class Games(private val ctx: Context, private val messenger: Messenger) {
         val id = m.optString("g"); val type = m.optString("ty"); val a = m.optString("a")
         if (!Regex("^[0-9a-f]{24}$").matches(id) || from == me.id) return
         val isGroup = msgDb.group(chat) != null && msgDb.contact(chat)?.accepted != true
+        if (m.optInt("v") == 2) { if (isGroup || (chat == from && msgDb.contact(from)?.accepted == true)) handleV2(chat, from, senderName, m, isGroup); return }
         // Partie à deux : seulement avec un contact, et dans la discussion avec lui.
         if (!isGroup && (chat != from || msgDb.contact(from)?.accepted != true)) return
         val g = game(id)
@@ -290,6 +297,333 @@ class Games(private val ctx: Context, private val messenger: Messenger) {
             if ((game(id)?.n ?: 0) == g.n) return // coup refusé : on s'arrête
         }
     }
+
+
+    // =====================================================================================
+    // Jeux du salon (échecs, dames, bataille navale, petits chevaux, memory, pendu, okey, couleurs, belote, loup-garou, dessin)
+    //  1. « invite » : celui qui lance la partie envoie l'empreinte de son secret.
+    //  2. « join » : chaque joueur qui rejoint envoie l'empreinte du sien.
+    //  3. « start » : l'hôte fixe la liste des joueurs. Pour les jeux à dés ou à cartes, chacun révèle alors son secret
+    //     (« reveal ») : la graine commune vient de tous les secrets, personne ne l'a choisie.
+    //     Pour la bataille navale et le pendu, le secret reste caché jusqu'à la fin (« fin ») puis il est vérifié.
+    //  4. « mv » : coups numérotés (un joueur à la fois). « act » : actions simultanées (votes, dessin), rangées par phase.
+    // =====================================================================================
+    private fun hex(b: ByteArray) = Hex.enc(b)
+    private fun gid() = Hex.enc(Crypto.random(12))
+    fun engineOf(g: Game): Engine? = Engines.of(g.type)
+    fun stateOf(g: Game): JSONObject? = g.o.optJSONObject("s")
+    fun myIndex(g: Game): Int = g.players.indexOf(me.id)
+    fun mySecret(g: Game): ByteArray? = g.o.optString("my").takeIf { it.isNotBlank() }?.let { Hex.dec(it) }
+    fun myExtra(g: Game): String = g.o.optString("myx")
+    /** Joueurs inscrits (vus par l'hôte avant le départ). */
+    fun joined(g: Game): List<String> = g.o.optJSONObject("hc")?.let { h -> h.keys().asSequence().toList() } ?: emptyList()
+
+    /** Lance une partie du salon dans une discussion (contact) ou un groupe. `extra` : le mot du pendu. */
+    @Synchronized fun createLobby(type: String, chat: String, extra: String? = null): String? {
+        val e = Engines.of(type) ?: return null
+        val isGroup = msgDb.contact(chat)?.accepted != true && msgDb.group(chat) != null
+        if (!isGroup && msgDb.contact(chat)?.accepted != true) return null
+        if (!isGroup && e.min > 2) return null
+        val id = gid(); val secret = Crypto.random(16)
+        val par = JSONObject()
+        val o = JSONObject().put("v", 2).put("st", "lobby").put("host", me.id).put("pl", JSONArray().put(me.id)).put("nm", JSONObject().put(me.id, me.name))
+            .put("hc", JSONObject().put(me.id, hex(Crypto.sha256(secret)))).put("sec", JSONObject()).put("my", hex(secret)).put("grp", isGroup).put("n", 0)
+        if (type == Pendu.type) { val w = extra?.let { Pendu.clean(it) } ?: return null; par.put("len", w.length).put("hw", Pendu.commit(w, secret)); o.put("myx", w) }
+        o.put("par", par)
+        db.save(Game(id, type, chat, o, System.currentTimeMillis()))
+        sendV2(chat, JSONObject().put("g", id).put("ty", type).put("a", "invite").put("hc", hex(Crypto.sha256(secret))).put("par", par), "${e.emoji} ${me.name} lance une partie : ${e.label}")
+        return id
+    }
+
+    /** Rejoindre une partie du salon. */
+    @Synchronized fun join(id: String) {
+        val g = game(id) ?: return
+        if (g.status != "lobby" || g.host == me.id || g.o.optString("my").isNotBlank()) return
+        val secret = Crypto.random(16)
+        val o = JSONObject(g.o.toString()).put("my", hex(secret))
+        o.getJSONObject("hc").put(me.id, hex(Crypto.sha256(secret))); o.getJSONObject("nm").put(me.id, me.name)
+        db.save(g.copy(o = o, updated = System.currentTimeMillis()))
+        sendV2(g.chat, JSONObject().put("g", id).put("ty", g.type).put("a", "join").put("hc", hex(Crypto.sha256(secret))), "🎮 ${me.name} rejoint la partie")
+    }
+
+    /** L'hôte lance la partie avec les joueurs inscrits. */
+    @Synchronized fun start(id: String): Boolean {
+        val g = game(id) ?: return false
+        val e = engineOf(g) ?: return false
+        if (g.status != "lobby" || g.host != me.id) return false
+        val hc = g.o.getJSONObject("hc")
+        val pl = (listOf(me.id) + joined(g).filter { it != me.id }).take(e.max)
+        if (pl.size < e.min) return false
+        val hcs = JSONObject(); pl.forEach { hcs.put(it, hc.getString(it)) }
+        val nm = JSONObject(); pl.forEach { nm.put(it, g.name(it)) }
+        sendV2(g.chat, JSONObject().put("g", id).put("ty", g.type).put("a", "start").put("pl", pl.jsonS()).put("hcs", hcs).put("nm", nm), "🎮 La partie commence")
+        begin(g.copy(o = JSONObject(g.o.toString()).put("pl", pl.jsonS()).put("hc", hcs)))
+        return true
+    }
+
+    /** Après « start » : révélation des secrets (jeux à graine commune) ou début direct. */
+    private fun begin(g: Game) {
+        val e = engineOf(g) ?: return
+        val o = JSONObject(g.o.toString())
+        if (e.seedAtStart) {
+            o.put("st", "reveal"); o.getJSONObject("sec").put(me.id, o.getString("my"))
+            // Secrets arrivés avant le « start » : gardés s'ils correspondent à l'empreinte de leur joueur.
+            o.optJSONObject("early")?.let { early -> for (p in g.copy(o = o).players) { val sx = early.optString(p)
+                if (sx.isNotBlank() && p != me.id && hex(Crypto.sha256(Hex.dec(sx))) == o.getJSONObject("hc").optString(p)) o.getJSONObject("sec").put(p, sx) } }
+            o.remove("early")
+            db.save(g.copy(o = o, updated = System.currentTimeMillis()))
+            sendV2(g.chat, JSONObject().put("g", g.id).put("ty", g.type).put("a", "reveal").put("sec", o.getString("my")), "🎲 Préparation de la partie")
+            tryInit(g.id)
+        } else {
+            // Secrets gardés jusqu'à la fin : la partie commence tout de suite (rien à tirer au sort ici).
+            o.put("st", "play").put("s", e.init(g.copy(o = o).players.size, 0, o.optJSONObject("par") ?: JSONObject()))
+            db.save(g.copy(o = o, updated = System.currentTimeMillis()))
+            drainOrdered(g.id); drainInbox(g.id)
+            afterChange(g.id, notify = g.host != me.id)
+        }
+    }
+
+    /** Tous les secrets sont là : la graine commune est calculée et la partie commence. */
+    private fun tryInit(id: String) {
+        val g = game(id) ?: return
+        val e = engineOf(g) ?: return
+        if (g.status != "reveal") return
+        val sec = g.o.getJSONObject("sec"); val pl = g.players
+        if (pl.any { !sec.has(it) }) return
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        pl.forEach { md.update(Hex.dec(sec.getString(it))) }; md.update(id.toByteArray())
+        val d = md.digest(); var seed = 0L; for (i in 0 until 8) seed = (seed shl 8) or (d[i].toLong() and 0xff)
+        val o = JSONObject(g.o.toString()).put("st", "play").put("s", e.init(pl.size, seed, g.o.optJSONObject("par") ?: JSONObject()))
+        db.save(g.copy(o = o, updated = System.currentTimeMillis()))
+        drainOrdered(id); drainInbox(id)
+        afterChange(id, notify = true)
+    }
+
+    @Synchronized private fun playV2(g: Game, move: String): Boolean {
+        val e = engineOf(g) ?: return false; val st = stateOf(g) ?: return false
+        if (!e.ordered) return act(g.id, move)
+        val idx = myIndex(g); if (idx < 0 || e.turn(st) != idx) return false
+        val ns = e.apply(st, idx, move) ?: return false
+        val o = JSONObject(g.o.toString()).put("s", ns).put("n", g.n + 1); if (e.over(ns)) o.put("st", "over")
+        db.save(g.copy(o = o, updated = System.currentTimeMillis()))
+        sendV2(g.chat, JSONObject().put("g", g.id).put("ty", g.type).put("a", "mv").put("n", g.n + 1).put("m", move), "🎮 ${me.name} a joué (${e.label})")
+        afterChange(g.id, notify = false)
+        return true
+    }
+
+    /** Action simultanée (vote, trait de dessin, proposition) : appliquée chez moi puis envoyée avec sa phase. */
+    @Synchronized fun act(id: String, m: String): Boolean {
+        val g = game(id) ?: return false
+        val e = engineOf(g) ?: return false; val st = stateOf(g) ?: return false
+        if (g.status != "play" || e.ordered) return false
+        val idx = myIndex(g); if (idx < 0) return false
+        val ph = e.phase(st); val key = "$ph|${e.actionKey(idx, m) ?: return false}"
+        if (g.o.optJSONObject("acts")?.has(key) == true) return false
+        val ns = e.apply(st, idx, m) ?: return false
+        val o = JSONObject(g.o.toString()).put("s", ns); (o.optJSONObject("acts") ?: JSONObject().also { o.put("acts", it) }).put(key, 1)
+        if (e.over(ns)) o.put("st", "over")
+        db.save(g.copy(o = o, updated = System.currentTimeMillis()))
+        sendV2(g.chat, JSONObject().put("g", id).put("ty", g.type).put("a", "act").put("ph", ph).put("m", m), "🎮 ${e.label}")
+        drainInbox(id)
+        afterChange(id, notify = false)
+        return true
+    }
+
+    @Synchronized private fun resignV2(g: Game) {
+        val o = JSONObject(g.o.toString()).put("st", "over").put("quit", me.id)
+        stopState(o, g, me.id)
+        db.save(g.copy(o = o, updated = System.currentTimeMillis()))
+        sendV2(g.chat, JSONObject().put("g", g.id).put("ty", g.type).put("a", "quit"), "🎮 ${me.name} quitte la partie")
+        afterChange(g.id, notify = false)
+    }
+    /** Un joueur quitte : à deux, l'autre gagne ; à plusieurs, la partie s'arrête sans gagnant. */
+    private fun stopState(o: JSONObject, g: Game, who: String) {
+        val st = o.optJSONObject("s") ?: return
+        if (st.has("win")) return
+        val pl = g.players; val w = JSONArray()
+        if (pl.size == 2) pl.indices.filter { pl[it] != who }.forEach { w.put(it) }
+        st.put("win", w).put("tu", -1).put("why", "${g.name(who)} a quitté la partie")
+    }
+
+    private fun handleV2(chat: String, from: String, senderName: String, m: JSONObject, isGroup: Boolean) {
+        val id = m.optString("g"); val type = m.optString("ty"); val a = m.optString("a")
+        val e = Engines.of(type) ?: return
+        val g = game(id)
+        if (g != null && (g.type != type || g.chat != chat)) return
+        val hex32 = Regex("^[0-9a-f]{32}$"); val hex64 = Regex("^[0-9a-f]{64}$")
+        when (a) {
+            "invite" -> {
+                if (g != null || !hex64.matches(m.optString("hc")) || (!isGroup && e.min > 2)) return
+                val o = JSONObject().put("v", 2).put("st", "lobby").put("host", from).put("pl", JSONArray().put(from)).put("nm", JSONObject().put(from, senderName).put(me.id, me.name))
+                    .put("hc", JSONObject().put(from, m.optString("hc"))).put("sec", JSONObject()).put("par", m.optJSONObject("par") ?: JSONObject()).put("grp", isGroup).put("n", 0)
+                db.save(Game(id, type, chat, o, System.currentTimeMillis()))
+                messenger.notifyGame("${e.emoji} $senderName lance une partie", "${e.label} : touche pour rejoindre", id)
+            }
+            "join" -> {
+                if (g == null || g.status != "lobby" || !hex64.matches(m.optString("hc"))) return
+                val o = JSONObject(g.o.toString()); val hc = o.getJSONObject("hc")
+                if (hc.has(from)) return
+                hc.put(from, m.optString("hc")); o.getJSONObject("nm").put(from, senderName)
+                db.save(g.copy(o = o, updated = System.currentTimeMillis()))
+                if (g.host == me.id) {
+                    // À deux avec un contact : la partie démarre dès qu'il rejoint.
+                    if (!isGroup && e.max == 2 || (!isGroup && e.min <= 2)) start(id)
+                    else messenger.notifyGame("${e.emoji} $senderName a rejoint", "${e.label} : ${hc.length()} joueur(s) inscrits", id)
+                }
+            }
+            "start" -> {
+                if (g == null || g.host != from || g.status != "lobby") return
+                val pl = m.optJSONArray("pl")?.strings() ?: return; val hcs = m.optJSONObject("hcs") ?: return
+                if (pl.size !in e.min..e.max || pl.firstOrNull() != from || pl.toSet().size != pl.size || pl.any { !hex64.matches(hcs.optString(it)) }) return
+                if (me.id !in pl) { db.delete(id); return } // partie lancée sans moi
+                val my = g.o.optString("my"); if (my.isBlank() || hex(Crypto.sha256(Hex.dec(my))) != hcs.optString(me.id)) { db.delete(id); return }
+                val o = JSONObject(g.o.toString()).put("pl", pl.jsonS()).put("hc", hcs)
+                m.optJSONObject("nm")?.let { nm -> pl.forEach { p -> if (nm.optString(p).isNotBlank()) o.getJSONObject("nm").put(p, nm.optString(p).take(40)) } }
+                begin(g.copy(o = o))
+            }
+            "reveal" -> {
+                if (g == null || !e.seedAtStart) return
+                val sec = m.optString("sec"); if (!hex32.matches(sec)) return
+                // Arrivé avant « start » : gardé, il sera vérifié quand la liste des joueurs sera connue.
+                if (g.status == "lobby") { val o = JSONObject(g.o.toString()); val early = o.optJSONObject("early") ?: JSONObject().also { o.put("early", it) }
+                    if (early.length() < 12) early.put(from, sec); db.save(g.copy(o = o)); return }
+                if (from !in g.players) return
+                val expected = g.o.optJSONObject("hc")?.optString(from) ?: ""
+                if (hex(Crypto.sha256(Hex.dec(sec))) != expected) { Log.w(tag, "secret de $from différent de son empreinte"); return }
+                val o = JSONObject(g.o.toString()); if (o.getJSONObject("sec").has(from)) return
+                o.getJSONObject("sec").put(from, sec)
+                db.save(g.copy(o = o))
+                tryInit(id)
+            }
+            "mv" -> {
+                if (g == null || !e.ordered || (g.status != "lobby" && from !in g.players)) return
+                val n = m.optInt("n"); if (n <= g.n) return
+                val o = JSONObject(g.o.toString()); val pend = o.optJSONObject("pend") ?: JSONObject().also { o.put("pend", it) }
+                if (pend.length() < 200) pend.put(n.toString(), JSONObject().put("from", from).put("m", m.optString("m").take(8000)))
+                db.save(g.copy(o = o))
+                val before = g.n
+                drainOrdered(id)
+                if ((game(id)?.n ?: 0) > before) afterChange(id, notify = true)
+            }
+            "act" -> {
+                if (g == null || e.ordered || (g.status != "lobby" && from !in g.players)) return
+                val o = JSONObject(g.o.toString()); val inbox = o.optJSONArray("inbox") ?: JSONArray().also { o.put("inbox", it) }
+                if (inbox.length() < 400) inbox.put(JSONObject().put("from", from).put("ph", m.optInt("ph")).put("m", m.optString("m").take(8000)))
+                db.save(g.copy(o = o))
+                val before = stateOf(g)?.let { e.phase(it) } ?: -1; val wasOver = g.status == "over"
+                drainInbox(id)
+                val now = game(id) ?: return
+                val changed = (stateOf(now)?.let { e.phase(it) } ?: -1) != before || (now.status == "over" && !wasOver)
+                afterChange(id, notify = changed)
+            }
+            "quit" -> {
+                if (g == null || from !in g.players || g.status == "over") return
+                if (g.status == "lobby") {
+                    if (g.host == from) db.delete(id)
+                    else { val o = JSONObject(g.o.toString()); o.optJSONObject("hc")?.remove(from); db.save(g.copy(o = o, updated = System.currentTimeMillis())) }
+                    return
+                }
+                val o = JSONObject(g.o.toString()).put("st", "over").put("quit", from)
+                stopState(o, g, from)
+                db.save(g.copy(o = o, updated = System.currentTimeMillis()))
+                messenger.notifyGame("${e.emoji} $senderName a quitté la partie", e.label, id)
+                afterChange(id, notify = false)
+            }
+            "fin" -> {
+                // Fin de partie des jeux à secret caché : le secret est montré et vérifié contre l'empreinte du départ et contre les réponses données.
+                if (g == null || e.seedAtStart || from !in g.players) return
+                val sec = m.optString("sec"); if (!hex32.matches(sec)) return
+                val o = JSONObject(g.o.toString()); if (o.getJSONObject("sec").has(from)) return
+                val st = o.optJSONObject("s") ?: return
+                val okCommit = hex(Crypto.sha256(Hex.dec(sec))) == o.getJSONObject("hc").optString(from)
+                val x = m.optString("x").take(40)
+                val ok = okCommit && try { e.verify(st, g.players.indexOf(from), Hex.dec(sec), x) } catch (ex: Exception) { false }
+                o.getJSONObject("sec").put(from, sec); if (x.isNotBlank()) o.put("shown", x)
+                if (!ok) { val c = o.optJSONArray("cheat") ?: JSONArray().also { o.put("cheat", it) }; c.put(g.players.indexOf(from))
+                    messenger.notifyGame("⚠️ Triche détectée", "${g.name(from)} n'a pas répondu selon sa grille ou son mot (${e.label})", id) }
+                db.save(g.copy(o = o, updated = System.currentTimeMillis()))
+            }
+        }
+    }
+
+    /** Applique les coups numérotés en attente, dans l'ordre. */
+    private fun drainOrdered(id: String) {
+        while (true) {
+            val g = game(id) ?: return
+            val e = engineOf(g) ?: return; val st = stateOf(g) ?: return
+            if (g.status != "play") return
+            val pend = g.o.optJSONObject("pend") ?: return
+            val p = pend.optJSONObject((g.n + 1).toString()) ?: return
+            val o = JSONObject(g.o.toString()); o.getJSONObject("pend").remove((g.n + 1).toString())
+            val idx = g.players.indexOf(p.optString("from"))
+            val ns = if (idx >= 0 && e.turn(st) == idx) e.apply(st, idx, p.optString("m")) else null
+            if (ns == null) { Log.w(tag, "coup refusé (${g.type})"); db.save(g.copy(o = o)); return }
+            o.put("s", ns).put("n", g.n + 1); if (e.over(ns)) o.put("st", "over")
+            db.save(g.copy(o = o, updated = System.currentTimeMillis()))
+        }
+    }
+
+    /** Applique les actions simultanées reçues : celles de la phase en cours ; celles d'une phase passée sont jetées, les futures attendent. */
+    private fun drainInbox(id: String) {
+        var progress = true
+        while (progress) {
+            progress = false
+            val g = game(id) ?: return
+            val e = engineOf(g) ?: return; var st = stateOf(g) ?: return
+            if (g.status != "play") return
+            val inbox = g.o.optJSONArray("inbox") ?: return
+            if (inbox.length() == 0) return
+            val o = JSONObject(g.o.toString()); val acts = o.optJSONObject("acts") ?: JSONObject().also { o.put("acts", it) }
+            val keep = JSONArray()
+            for (i in 0 until inbox.length()) {
+                val x = inbox.getJSONObject(i); val ph = e.phase(st)
+                if (e.over(st) || x.optInt("ph") < ph) continue
+                if (x.optInt("ph") > ph) { keep.put(x); continue }
+                val idx = g.players.indexOf(x.optString("from")); val m = x.optString("m")
+                val k = e.actionKey(idx, m) ?: continue
+                val key = "$ph|$k"
+                if (idx < 0 || acts.has(key)) continue
+                val ns = e.apply(st, idx, m) ?: continue
+                acts.put(key, 1); st = ns; progress = true
+            }
+            // Les clés des phases passées ne servent plus.
+            val cur = e.phase(st); acts.keys().asSequence().toList().forEach { k -> if ((k.substringBefore('|').toIntOrNull() ?: 0) < cur) acts.remove(k) }
+            o.put("s", st).put("inbox", keep); if (e.over(st)) o.put("st", "over")
+            db.save(g.copy(o = o, updated = System.currentTimeMillis()))
+        }
+    }
+
+    /** Après un changement : réponses automatiques de mon téléphone, révélation de fin, notification. */
+    private fun afterChange(id: String, notify: Boolean) {
+        var guard = 0
+        while (guard++ < 20) {
+            val g = game(id) ?: return
+            val e = engineOf(g) ?: return; val st = stateOf(g) ?: return
+            val idx = myIndex(g); if (idx < 0) return
+            if (g.status == "play") {
+                val auto = try { e.auto(st, idx, mySecret(g) ?: ByteArray(0), myExtra(g)) } catch (ex: Exception) { null }
+                if (auto != null) { val ok = if (e.ordered) playV2(g, auto) else act(id, auto); break }
+            }
+            break
+        }
+        val g = game(id) ?: return
+        val e = engineOf(g) ?: return; val st = stateOf(g) ?: return
+        val idx = myIndex(g)
+        // Partie finie, secret encore caché : je le montre pour que les autres vérifient.
+        if (g.status == "over" && !e.seedAtStart && !g.o.optBoolean("finSent") && g.o.optString("my").isNotBlank()) {
+            val o = JSONObject(g.o.toString()).put("finSent", true); o.getJSONObject("sec").put(me.id, o.getString("my"))
+            db.save(g.copy(o = o))
+            sendV2(g.chat, JSONObject().put("g", id).put("ty", g.type).put("a", "fin").put("sec", o.getString("my")).put("x", myExtra(g)), "🎮 Fin de partie")
+        }
+        if (!notify) return
+        when {
+            g.status == "over" -> { val w = e.winners(st); messenger.notifyGame("${e.emoji} ${e.label} : partie finie", when { w.isEmpty() -> "Pas de gagnant"; idx in w -> "Tu as gagné 🏆"; else -> "Gagné par ${w.joinToString(", ") { g.name(g.players[it]) }}" }, id) }
+            e.ordered && e.turn(st) == idx -> messenger.notifyGame("${e.emoji} À toi de jouer", e.label, id)
+            !e.ordered -> messenger.notifyGame("${e.emoji} ${e.label}", if (e === LoupGarou) (if (st.optString("ph") == "night") "La nuit tombe sur le village…" else "Le jour se lève : il est temps de voter") else if (Dessin.drawer(st) == idx) "À toi de dessiner !" else "Nouveau dessin à deviner", id)
+        }
+    }
+
+    private fun sendV2(chat: String, m: JSONObject, text: String) = send(chat, m.put("v", 2), text)
 
     private fun send(chat: String, m: JSONObject, text: String) {
         messenger.sendGame(chat, "$text (mets Proximo à jour pour jouer)", m.toString().toByteArray())

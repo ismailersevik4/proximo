@@ -4,7 +4,7 @@ Messagerie Android **sans Internet** : les téléphones se parlent directement e
 
 Conçu et développé par **Ismail Ersevik**.
 
-## Ce que fait l'appli (version 1.11.0, APK 26)
+## Ce que fait l'appli (version 1.12.0, APK 27)
 
 - **Radar** : les téléphones Proximo à portée, avec distance approximative, ceux déjà en contact et les inconnus (« ? »).
 - **Contacts** : ajout depuis le radar, par QR code ou par code `PRX-XXXX-XXXX` (l'ajout se fait dès que les deux téléphones sont à portée).
@@ -26,6 +26,7 @@ Conçu et développé par **Ismail Ersevik**.
 - **Vidéos courtes** (15 s, 3,5 Mo max), uniquement par Wi-Fi direct, un relais au maximum.
 - **Messages en attente** : ce qui ne peut pas partir est gardé et part dès qu'un voisin apparaît.
 - **Jeux** (Profil → Jeux, ou menu d'une discussion, 1.11.0) : morpion, puissance 4 et tavla (backgammon) à deux avec un contact, quiz (6 thèmes, 10 questions chronométrées, classement) avec un contact ou un groupe. Chaque coup part comme un message privé ou de groupe (chiffré, relayé, accusé) : on joue à portée ou à distance au rythme des passages. Coups numérotés et vérifiés avec les règles ; dés du tavla équitables sans arbitre (engagement puis révélation des secrets des deux joueurs). Règles testées (`app/src/test`).
+- **Jeux du salon** (1.12.0) : échecs, dames (10 × 10), bataille navale et pendu ; petits chevaux, memory, okey, cartes de couleurs, belote (à 4), loup-garou (4 à 10, le téléphone fait le meneur) et dessin à faire deviner. À deux avec un contact, à plusieurs dans un groupe : celui qui lance ouvre un salon, les autres rejoignent, il lance la partie. Dés et cartes viennent d'un tirage commun (chaque téléphone apporte une part de hasard, engagée d'avance) ; grilles de bataille navale et mot du pendu sont scellés au départ et vérifiés à la fin. Limite connue : aux jeux de cartes, l'appli connaît l'ordre du paquet et cache seulement le jeu des autres à l'écran.
 - **Pages du quartier** (Bibliothèque → Pages, 1.10.0) : comme les Skyblog d'avant, chacun a sa page (Services, Troc et dons, Infos du quartier, Associations, Boutiques, Blogs) avec photo de couverture, présentation, lieu et contact, y publie des articles (jusqu'à 3 photos), les autres commentent et s'abonnent (notification à chaque nouvel article). Annuaire par catégorie, recherche, fil des derniers articles. Tout est signé par son auteur et circule de voisin en voisin ; une modification remplace l'ancienne version partout ; signalements et modération comme la Bibliothèque. Visibles aussi sur le serveur de quartier.
 - **Serveur de quartier** (Profil, 1.9.0) : ce téléphone montre la Bibliothèque comme un site web à tous ceux qui sont sur son Wi-Fi (qu'il peut créer lui-même), même sans Proximo et même sur iPhone : lecture des films et de la musique dans le navigateur, sous-titres, téléchargements. Seuls les fichiers « Tout le monde » entièrement sur le téléphone sont visibles. Il peut récupérer tout seul les fichiers partagés par les voisins. Même page que le serveur Raspberry Pi (dossier `raspberry/`).
 - **Partager Proximo** (Profil, 1.8.1) : envoie l'appli installée à un téléphone qui ne l'a pas encore (Quick Share, Bluetooth classique…).

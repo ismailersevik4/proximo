@@ -55,7 +55,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import fr.proximo.app.game.Engines
 import fr.proximo.app.game.Game
+import fr.proximo.app.game.Pendu
 import fr.proximo.app.game.GameTypes
 import fr.proximo.app.game.Games
 import fr.proximo.app.game.Morpion
@@ -82,6 +84,7 @@ private fun <T> gamesState(initial: T, load: (Games) -> T): State<T> {
 
 /** Texte d'état d'une partie, vu par moi. */
 private fun statusOf(g: Game, me: String): Pair<String, Color> {
+    if (g.o.optInt("v") == 2) return salonStatus(g, me)
     val idx = g.players.indexOf(me)
     val other = g.players.firstOrNull { it != me }?.let { g.name(it) } ?: "?"
     return when (g.status) {
@@ -112,14 +115,15 @@ fun GamesScreen(onBack: () -> Unit, onOpen: (String) -> Unit, presetChat: String
     Column(Modifier.fillMaxSize().background(Px.Bg)) {
         ScreenHeader("Jeux", onBack)
         Button(onClick = { newOpen = true }, enabled = svc != null, modifier = Modifier.fillMaxWidth().padding(16.dp, 8.dp)) { Text("🎮  Nouvelle partie", fontWeight = FontWeight.Bold) }
-        if (games.isEmpty()) Text("Pas encore de partie. Invite un contact au morpion, à la puissance 4 ou au tavla, ou lance un quiz avec un contact ou un groupe. Les coups passent comme des messages : à portée ou de proche en proche.",
+        if (games.isEmpty()) Text("Pas encore de partie. À deux avec un contact : échecs, dames, tavla, bataille navale, puissance 4… À plusieurs dans un groupe : okey, belote, petits chevaux, loup-garou, dessin, quiz… Les coups passent comme des messages : à portée ou de proche en proche.",
             color = Px.Muted, fontSize = 13.sp, modifier = Modifier.padding(20.dp))
         LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp, 4.dp, 12.dp, 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(games, key = { it.id }) { g ->
                 val (st, col) = statusOf(g, myId)
-                val title = if (g.type == GameTypes.QUIZ) "Quiz · ${QuizBank.categoryLabel(g.o.optString("cat"))}" else "${GameTypes.label(g.type)} contre ${g.players.firstOrNull { it != myId }?.let { g.name(it) } ?: "?"}"
+                val v2 = g.o.optInt("v") == 2
+                val title = if (v2) salonTitle(g, myId) else if (g.type == GameTypes.QUIZ) "Quiz · ${QuizBank.categoryLabel(g.o.optString("cat"))}" else "${GameTypes.label(g.type)} contre ${g.players.firstOrNull { it != myId }?.let { g.name(it) } ?: "?"}"
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Px.Card).clickable { onOpen(g.id) }.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(GameTypes.emoji(g.type), fontSize = 28.sp)
+                    Text(if (v2) Engines.of(g.type)?.emoji ?: "🎮" else GameTypes.emoji(g.type), fontSize = 28.sp)
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(title, color = Color.White, fontWeight = FontWeight.Bold)
@@ -139,49 +143,71 @@ private fun NewGameDialog(presetChat: String?, onDismiss: () -> Unit, onCreated:
     val scope = rememberCoroutineScope()
     var type by remember { mutableStateOf<String?>(null) }
     var quizCat by remember { mutableStateOf("melange") }
+    var word by remember { mutableStateOf("") }
     val contacts by dbState(emptyList<fr.proximo.app.core.Contact>()) { it.acceptedContacts() }
     val groups by dbState(emptyList<fr.proximo.app.core.Group>()) { it.groups() }
     val presetIsGroup = presetChat != null && groups.any { it.id == presetChat } && contacts.none { it.id == presetChat }
+    val engine = type?.let { Engines.of(it) }
+    // Qui peut jouer à quoi : à deux avec un contact, à plusieurs dans un groupe.
+    val withContact = engine == null || engine.min <= 2
+    val withGroup = type == GameTypes.QUIZ || engine != null
+    val wordOk = type != Pendu.type || Pendu.clean(word) != null
     fun start(chat: String) {
         val t = type ?: return
         scope.launch {
-            val id = withContext(Dispatchers.IO) { if (t == GameTypes.QUIZ) svc?.games?.inviteQuiz(chat, quizCat) else svc?.games?.invite(t, chat) }
-            if (id != null) onCreated(id) else svc?.messenger?.event("Impossible : il faut un contact accepté")
+            val id = withContext(Dispatchers.IO) { when { t == GameTypes.QUIZ -> svc?.games?.inviteQuiz(chat, quizCat); engine != null -> svc?.games?.createLobby(t, chat, word.takeIf { t == Pendu.type }); else -> svc?.games?.invite(t, chat) } }
+            if (id != null) onCreated(id) else svc?.messenger?.event("Impossible de lancer cette partie ici")
         }
     }
     AlertDialog(
         onDismissRequest = onDismiss, containerColor = Px.Card,
-        title = { Text(if (type == null) "Choisis un jeu" else GameTypes.label(type!!), color = Color.White) },
+        title = { Text(if (type == null) "Choisis un jeu" else engine?.label ?: GameTypes.label(type!!), color = Color.White) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 if (type == null) {
-                    val list = if (presetIsGroup) listOf(GameTypes.QUIZ) else listOf(GameTypes.MORPION, GameTypes.P4, GameTypes.TAVLA, GameTypes.QUIZ)
-                    list.forEach { t ->
-                        Row(Modifier.fillMaxWidth().clickable { type = t }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(GameTypes.emoji(t), fontSize = 24.sp); Spacer(Modifier.width(10.dp))
-                            Column {
-                                Text(GameTypes.label(t), color = Color.White, fontWeight = FontWeight.Bold)
-                                Text(when (t) { GameTypes.MORPION -> "À deux · aligner 3 symboles"; GameTypes.P4 -> "À deux · aligner 4 jetons"; GameTypes.TAVLA -> "À deux · backgammon, dés équitables"; else -> "À deux ou en groupe · 10 questions" }, color = Px.Muted, fontSize = 12.sp)
-                            }
+                    @Composable fun line(t: String, emoji: String, label: String, about: String) {
+                        Row(Modifier.fillMaxWidth().clickable { type = t }.padding(vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(emoji, fontSize = 24.sp); Spacer(Modifier.width(10.dp))
+                            Column { Text(label, color = Color.White, fontWeight = FontWeight.Bold); Text(about, color = Px.Muted, fontSize = 12.sp) }
                         }
                     }
-                    if (presetIsGroup) Text("Dans un groupe, on peut lancer un quiz. Les jeux à deux se lancent depuis la discussion avec un contact.", color = Px.Muted, fontSize = 12.sp)
+                    if (presetChat == null || !presetIsGroup) {
+                        Text("À deux", color = Px.Accent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Engines.ALL.filter { it.max == 2 }.forEach { line(it.type, it.emoji, it.label, it.about) }
+                        listOf(GameTypes.TAVLA, GameTypes.P4, GameTypes.MORPION).forEach { t -> line(t, GameTypes.emoji(t), GameTypes.label(t), when (t) { GameTypes.MORPION -> "À deux · aligner 3 symboles"; GameTypes.P4 -> "À deux · aligner 4 jetons"; else -> "À deux · backgammon, dés équitables" }) }
+                    }
+                    Text(if (presetChat != null && !presetIsGroup) "À deux aussi" else "À plusieurs (dans un groupe)", color = Px.Accent, fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+                    Engines.ALL.filter { it.max > 2 && (presetChat == null || presetIsGroup || it.min <= 2) }.forEach { line(it.type, it.emoji, it.label, it.about) }
+                    line(GameTypes.QUIZ, GameTypes.emoji(GameTypes.QUIZ), "Quiz", "À deux ou en groupe · 10 questions")
+                    if (presetIsGroup) Text("Les jeux à deux se lancent depuis la discussion avec un contact.", color = Px.Muted, fontSize = 12.sp)
+                    else if (presetChat != null) Text("La belote et le loup-garou se lancent depuis un groupe.", color = Px.Muted, fontSize = 12.sp)
                 } else {
+                    engine?.let { Text(it.about, color = Px.Muted, fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp)) }
                     if (type == GameTypes.QUIZ) {
                         Text("Thème", color = Px.Accent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                         QuizBank.CATEGORIES.forEach { (c, l) -> Text((if (quizCat == c) "● " else "○ ") + l, color = Color.White, modifier = Modifier.fillMaxWidth().clickable { quizCat = c }.padding(vertical = 6.dp)) }
                         Spacer(Modifier.height(8.dp))
                     }
+                    if (type == Pendu.type) {
+                        androidx.compose.material3.OutlinedTextField(word, { word = it.take(20) }, singleLine = true, label = { Text("Ton mot secret (3 à 16 lettres)") }, modifier = Modifier.fillMaxWidth())
+                        if (word.isNotBlank() && !wordOk) Text("Des lettres seulement, de 3 à 16.", color = Px.Warn, fontSize = 12.sp)
+                        Spacer(Modifier.height(8.dp))
+                    }
                     if (presetChat != null) {
                         val name = contacts.firstOrNull { it.id == presetChat }?.name ?: groups.firstOrNull { it.id == presetChat }?.name ?: "cette discussion"
-                        Button(onClick = { start(presetChat) }, modifier = Modifier.fillMaxWidth()) { Text("Inviter $name") }
+                        if (!presetIsGroup && !withContact) Text("Ce jeu se joue à ${engine?.min} : lance-le depuis un groupe.", color = Px.Warn, fontSize = 13.sp)
+                        else if (presetIsGroup && !withGroup) Text("Ce jeu se joue à deux : lance-le depuis la discussion avec un contact.", color = Px.Warn, fontSize = 13.sp)
+                        else Button(onClick = { start(presetChat) }, enabled = wordOk, modifier = Modifier.fillMaxWidth()) { Text(if (presetIsGroup) "Proposer dans $name" else "Inviter $name") }
                     } else {
-                        Text("Avec qui ?", color = Px.Accent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                        if (contacts.isEmpty()) Text("Ajoute d'abord des contacts (radar ou QR code).", color = Px.Warn, fontSize = 13.sp)
-                        contacts.forEach { c -> Text(c.name, color = Color.White, fontSize = 15.sp, modifier = Modifier.fillMaxWidth().clickable { start(c.id) }.padding(vertical = 9.dp)) }
-                        if (type == GameTypes.QUIZ && groups.isNotEmpty()) {
-                            Text("Groupes", color = Px.Accent, fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
-                            groups.forEach { g -> Text("👥 ${g.name}", color = Color.White, fontSize = 15.sp, modifier = Modifier.fillMaxWidth().clickable { start(g.id) }.padding(vertical = 9.dp)) }
+                        if (withContact) {
+                            Text("Avec qui ?", color = Px.Accent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            if (contacts.isEmpty()) Text("Ajoute d'abord des contacts (radar ou QR code).", color = Px.Warn, fontSize = 13.sp)
+                            contacts.forEach { c -> Text(c.name, color = if (wordOk) Color.White else Px.Muted, fontSize = 15.sp, modifier = Modifier.fillMaxWidth().clickable(enabled = wordOk) { start(c.id) }.padding(vertical = 9.dp)) }
+                        }
+                        if (withGroup) {
+                            Text("Dans quel groupe ?", color = Px.Accent, fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+                            if (groups.isEmpty()) Text("Crée d'abord un groupe (Contacts → Nouveau groupe).", color = Px.Warn, fontSize = 13.sp)
+                            groups.forEach { gr -> Text("👥 ${gr.name}", color = if (wordOk) Color.White else Px.Muted, fontSize = 15.sp, modifier = Modifier.fillMaxWidth().clickable(enabled = wordOk) { start(gr.id) }.padding(vertical = 9.dp)) }
                         }
                     }
                 }
@@ -207,6 +233,10 @@ fun GameScreen(id: String, onBack: () -> Unit, onOpen: (String) -> Unit) {
         val me = games.myId
         val idx = g.players.indexOf(me)
         val (st, col) = statusOf(g, me)
+        if (g.o.optInt("v") == 2) {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) { SalonGame(g, games, onBack, onOpen) }
+            return@Column
+        }
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             if (g.type != GameTypes.QUIZ) {
                 val other = g.players.firstOrNull { it != me }?.let { g.name(it) } ?: "?"
