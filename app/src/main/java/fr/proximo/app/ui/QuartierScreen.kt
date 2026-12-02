@@ -82,7 +82,7 @@ private fun adLabel(c: String) = LibRecords.AD_CATS.firstOrNull { it.first == c 
 private fun adEmoji(c: String) = when (c) { "donne" -> "🎁"; "cherche" -> "🔎"; "echange" -> "🤝"; "vends" -> "💶"; else -> "💪" }
 private fun poiLabel(c: String) = LibRecords.POI_CATS.firstOrNull { it.first == c }?.second ?: "Autre"
 private fun poiEmoji(c: String) = when (c) { "eau" -> "💧"; "nourriture" -> "🍞"; "soins" -> "⛑️"; "abri" -> "🏠"; "courant" -> "🔌"; "rdv" -> "📍"; "danger" -> "⚠️"; else -> "📌" }
-private fun poiColor(c: String) = when (c) { "eau" -> Color(0xFF38BDF8); "nourriture" -> Color(0xFFF59E0B); "soins" -> Color(0xFF34D399); "abri" -> Color(0xFFA78BFA); "courant" -> Color(0xFFFDE047); "danger" -> Color(0xFFF87171); else -> Color(0xFFE2E8F0) }
+private fun poiColor(c: String) = when (c) { "eau" -> Color(0xFF38BDF8); "nourriture" -> Color(0xFFF59E0B); "soins" -> Color(0xFF34D399); "abri" -> Color(0xFFA78BFA); "courant" -> Color(0xFFFDE047); "rdv" -> Color(0xFFF472B6); "danger" -> Color(0xFFF87171); else -> Color(0xFFB45309) }
 private fun skillLabel(c: String) = LibRecords.SKILL_CATS.firstOrNull { it.first == c }?.second ?: "Autre"
 private fun skillEmoji(c: String) = when (c) { "sante" -> "⛑️"; "elec" -> "⚡"; "plomberie" -> "🚰"; "meca" -> "🔧"; "batiment" -> "🧱"; "cuisine" -> "🍲"; "jardin" -> "🌱"; "radio" -> "📻"; "enfants" -> "🧒"; "langues" -> "🗣️"; "transport" -> "🚗"; "couture" -> "🧵"; else -> "🛠️" }
 private fun dayText(t: Long): String = SimpleDateFormat("d MMM", Locale.FRANCE).format(Date(t))
@@ -308,10 +308,13 @@ private fun MapTab() {
  * un groupe « ll » (position) + « n » (nom) par point. Rend faux si l'appli n'est pas installée.
  * Les 150 premiers points seulement (les plus proches) : le lien doit rester d'une taille raisonnable.
  */
+/** Couleur du rond dans Organic Maps (il n'en propose que huit), une par type de point. */
+private fun omStyle(c: String) = "placemark-" + when (c) { "eau" -> "blue"; "nourriture" -> "orange"; "soins" -> "green"; "abri" -> "purple"; "courant" -> "yellow"; "rdv" -> "pink"; "danger" -> "red"; else -> "brown" }
+
 private fun openInOrganicMaps(ctx: android.content.Context, points: List<LPoi>): Boolean {
     if (points.isEmpty()) return false
     val sb = StringBuilder("om://map?v=1&appname=Proximo")
-    for (p in points.take(150)) sb.append("&ll=").append("%.5f,%.5f".format(Locale.US, p.lat, p.lon)).append("&n=").append(Uri.encode("${poiLabel(p.cat)} : ${p.name}".take(60)))
+    for (p in points.take(150)) sb.append("&ll=").append("%.5f,%.5f".format(Locale.US, p.lat, p.lon)).append("&n=").append(Uri.encode("${poiEmoji(p.cat)} ${poiLabel(p.cat)} : ${p.name}".take(64))).append("&s=").append(omStyle(p.cat))
     return try { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(sb.toString())).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true } catch (e: Exception) { false }
 }
 
