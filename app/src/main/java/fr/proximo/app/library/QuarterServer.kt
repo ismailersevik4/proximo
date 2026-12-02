@@ -186,7 +186,7 @@ class QuarterServer(private val ctx: Context, private val lib: Library) {
             val path = URLDecoder.decode(full.substringBefore('?'), "UTF-8")
             val query = full.substringAfter('?', "")
             when {
-                path == "/api/info" -> json(out, JSONObject().put("nom", "Serveur de quartier de ${me.name}").put("type", "android").put("fichiers", webItems().size).put("admin", false).put("pages", true), method)
+                path == "/api/info" -> json(out, JSONObject().put("nom", "Serveur de quartier de ${me.name}").put("type", "android").put("fichiers", webItems().size).put("admin", false).put("pages", true).put("quartier", true), method)
                 path == "/api/catalogue" -> {
                     val arr = JSONArray()
                     for (e in webItems()) {
@@ -210,6 +210,21 @@ class QuarterServer(private val ctx: Context, private val lib: Library) {
                             .put("auteur", p.authorName).put("date", p.time).put("couverture", p.cover != null).put("articles", posts))
                     }
                     json(out, JSONObject().put("pages", arr), method)
+                }
+                // Le quartier, en lecture : annonces, points de la carte, compétences.
+                path == "/api/quartier" -> {
+                    val qt = lib.quartier
+                    val ads = JSONArray(); qt.ads().take(300).forEach { a -> ads.put(JSONObject().put("id", a.id).put("cat", a.cat).put("titre", a.title).put("texte", a.text).put("contact", a.contact)
+                        .put("auteur", a.authorName).put("date", a.time).put("fin", a.until).put("photo", a.photo != null)) }
+                    val pois = JSONArray(); qt.pois().take(500).forEach { p -> pois.put(JSONObject().put("id", p.id).put("cat", p.cat).put("nom", p.name).put("texte", p.text).put("lat", p.lat).put("lon", p.lon)
+                        .put("auteur", p.authorName).put("date", p.time).put("fin", p.until)) }
+                    val sk = JSONArray(); qt.skills().take(500).forEach { s -> sk.put(JSONObject().put("auteur", s.authorName).put("cats", JSONArray(s.cats)).put("texte", s.text).put("contact", s.contact).put("date", s.time)) }
+                    json(out, JSONObject().put("annonces", ads).put("points", pois).put("competences", sk), method)
+                }
+                path.startsWith("/qa/") -> {
+                    val id = path.removePrefix("/qa/")
+                    val img = lib.quartier.ads().firstOrNull { it.id == id }?.photo
+                    if (img == null) respond(out, "404 Not Found", "text/plain", ByteArray(0), method) else respond(out, "200 OK", "image/jpeg", img, method)
                 }
                 path.startsWith("/pc/") -> {
                     val img = lib.pages.page(path.removePrefix("/pc/"))?.cover

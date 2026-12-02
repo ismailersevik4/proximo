@@ -58,7 +58,7 @@
 <header>
   <h1>Proximo <span>· Bibliothèque</span></h1>
   <div class="sub" id="server">L'Internet du quartier, sans Internet</div>
-  <div class="chips" id="tabs" style="display:none"><button class="chip on" data-t="f">📁 Fichiers</button><button class="chip" data-t="p">📄 Pages du quartier</button></div>
+  <div class="chips" id="tabs" style="display:none"><button class="chip on" data-t="f">📁 Fichiers</button><button class="chip" data-t="p">📄 Pages</button><button class="chip" data-t="q" id="tabq" style="display:none">🏘️ Quartier</button></div>
   <input class="search" id="q" type="search" placeholder="Chercher un titre, un auteur…" autocomplete="off">
   <div class="chips" id="cats"></div>
 </header>
@@ -74,6 +74,7 @@
     <div class="sub" id="upmsg"></div>
   </div>
   <div class="grid" id="grid"></div>
+  <div id="qlist" style="display:none"></div>
   <div class="empty" id="empty" style="display:none"></div>
 </main>
 <footer>Proximo — conçu et développé par Ismail Ersevik · Partage seulement ce que tu as le droit de partager.</footer>
@@ -85,9 +86,10 @@
 </div></div>
 
 <script>
-const CATS = [["film","Films","🎬"],["serie","Séries","📺"],["musique","Musique","🎵"],["revue","Revues","📰"],["livre","Livres","📚"],["cours","Cours","🎓"],["autre","Autres","📁"]];
+const CATS = [["film","Films","🎬"],["serie","Séries","📺"],["musique","Musique","🎵"],["revue","Revues","📰"],["livre","Livres","📚"],["cours","Cours","🎓"],["appli","Applis","📱"],["autre","Autres","📁"]];
 const emoji = c => (CATS.find(x => x[0] === c) || ["","","📁"])[2];
 const label = c => (CATS.find(x => x[0] === c) || ["","Autres"])[1];
+let quartier = null, qsub = "a";
 let items = [], pages = [], tab = "f", cat = "", info = {}, admin = new URLSearchParams(location.search).has("admin");
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -132,7 +134,40 @@ function openPage(id) {
   $("dinfo").innerHTML = h;
   $("detail").style.display = "block"; document.body.style.overflow = "hidden";
 }
+const ACATS = {donne:"🎁 Je donne", cherche:"🔎 Je cherche", echange:"🤝 J'échange", vends:"💶 Je vends", service:"💪 Coup de main"};
+const OCATS = {eau:"💧 Eau", nourriture:"🍞 Nourriture", soins:"⛑️ Soins", abri:"🏠 Abri", courant:"🔌 Courant, recharge", rdv:"📍 Point de rendez-vous", danger:"⚠️ Danger", autre:"📌 Autre"};
+const SCATS = {sante:"⛑️ Santé, premiers secours", elec:"⚡ Électricité", plomberie:"🚰 Plomberie, eau", meca:"🔧 Mécanique", batiment:"🧱 Bâtiment, bricolage", cuisine:"🍲 Cuisine, conserves", jardin:"🌱 Jardin, potager",
+  radio:"📻 Radio, informatique", enfants:"🧒 Garde d'enfants, école", langues:"🗣️ Langues, traduction", transport:"🚗 Transport, véhicule", couture:"🧵 Couture, réparation", autre:"🛠️ Autre"};
+/* iPhone et iPad n'ouvrent pas les liens « geo: » : ils ont leur propre lien vers Plans. */
+const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+function shortDay(t) { return new Date(t).toLocaleDateString("fr-FR", { day:"numeric", month:"long" }); }
+/* Le quartier, en lecture seule : annonces, points de la carte, compétences. Pour publier : l'appli Proximo. */
+function renderQuartier() {
+  const q = $("q").value.trim().toLowerCase(), d = quartier || { annonces: [], points: [], competences: [] };
+  const ok = s => !q || s.toLowerCase().includes(q);
+  let h = `<div class="chips">` + [["a", "📢 Annonces", d.annonces.length], ["c", "🗺️ Carte", d.points.length], ["s", "🛠️ Compétences", d.competences.length]]
+    .map(([k, l, n]) => `<button class="chip ${qsub === k ? "on" : ""}" data-q="${k}">${l} (${n})</button>`).join("") + `</div>`;
+  let n = 0;
+  if (qsub === "a") for (const a of d.annonces.filter(a => ok(a.titre + " " + a.texte + " " + a.auteur + " " + (ACATS[a.cat] || "")))) { n++;
+    h += `<div class="post">${a.photo ? `<img loading="lazy" src="qa/${encodeURIComponent(a.id)}" alt="">` : ""}<div class="pad"><div style="font-weight:700;font-size:17px">${ACATS[a.cat] || "Annonce"} · ${esc(a.titre)}</div>` +
+      (a.texte ? `<div class="desc">${esc(a.texte)}</div>` : "") + (a.contact ? `<div class="desc">📍 ${esc(a.contact)}</div>` : "") +
+      `<div class="meta">Par ${esc(a.auteur)} · ${shortDay(a.date)} · jusqu'au ${shortDay(a.fin)}</div></div></div>`; }
+  if (qsub === "c") for (const p of d.points.filter(p => ok(p.nom + " " + p.texte + " " + p.auteur + " " + (OCATS[p.cat] || "")))) { n++;
+    const ll = Number(p.lat).toFixed(5) + "," + Number(p.lon).toFixed(5);
+    h += `<div class="post"><div class="pad"><div style="font-weight:700;font-size:17px">${OCATS[p.cat] || "📌"} · ${esc(p.nom)}</div>` + (p.texte ? `<div class="desc">${esc(p.texte)}</div>` : "") +
+      `<div class="desc"><a href="${IOS ? "maps://?ll=" + ll + "&q=" + encodeURIComponent(p.nom) : "geo:" + ll + "?q=" + ll}" style="color:var(--accent)">Ouvrir dans une appli de cartes</a> · ${ll}</div>` +
+      `<div class="meta">Signalé par ${esc(p.auteur)} · ${shortDay(p.date)} · jusqu'au ${shortDay(p.fin)}</div></div></div>`; }
+  if (qsub === "s") for (const s of d.competences.filter(s => ok(s.auteur + " " + s.texte + " " + s.cats.map(c => SCATS[c] || "").join(" ")))) { n++;
+    h += `<div class="post"><div class="pad"><div style="font-weight:700;font-size:17px">${esc(s.auteur)}</div><div class="desc">${s.cats.map(c => SCATS[c] || "🛠️ Autre").join(" · ")}</div>` +
+      (s.texte ? `<div class="desc">${esc(s.texte)}</div>` : "") + (s.contact ? `<div class="desc">📍 ${esc(s.contact)}</div>` : "") + `</div></div>`; }
+  if (!n) h += `<div class="empty" style="display:block"><b>${q ? "Rien ne correspond." : "Rien pour l'instant."}</b>Annonces, points et compétences se publient dans l'appli Proximo (Bibliothèque → Quartier).</div>`;
+  else h += `<div class="meta" style="margin:14px 0">Lecture seule. Pour publier ou répondre : appli Proximo.</div>`;
+  $("qlist").innerHTML = h;
+  $("qlist").querySelectorAll("[data-q]").forEach(b => b.onclick = () => { qsub = b.dataset.q; renderQuartier(); });
+}
 function render() {
+  $("qlist").style.display = tab === "q" ? "block" : "none";
+  if (tab === "q") { $("grid").innerHTML = ""; $("empty").style.display = "none"; return renderQuartier(); }
   if (tab === "p") return renderPages();
   const q = $("q").value.trim().toLowerCase();
   const shown = items.filter(i => (!cat || i.cat === cat) && (!q || (i.titre + " " + (i.auteur || "") + " " + (i.desc || "")).toLowerCase().includes(q)));
@@ -199,6 +234,7 @@ async function load() {
     const r = await (await fetch("api/catalogue")).json();
     items = r.items || [];
     if (info.pages) { $("tabs").style.display = "flex"; try { pages = (await (await fetch("api/pages")).json()).pages || []; } catch (e) {} }
+    if (info.quartier) { $("tabq").style.display = ""; try { quartier = await (await fetch("api/quartier")).json(); } catch (e) {} }
   } catch (e) { $("server").textContent = "Serveur injoignable : vérifie que tu es bien connecté au Wi-Fi du quartier."; }
   render();
   if (location.hash.length > 1 && $("detail").style.display !== "block") {

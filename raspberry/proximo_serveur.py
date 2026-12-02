@@ -36,8 +36,8 @@ ICI = os.path.dirname(os.path.abspath(__file__))
 PAGE = os.path.join(ICI, "web", "index.html")
 
 CATS = {"films": "film", "film": "film", "series": "serie", "séries": "serie", "serie": "serie", "musique": "musique",
-        "revues": "revue", "revue": "revue", "livres": "livre", "livre": "livre", "cours": "cours", "autres": "autre"}
-DOSSIERS_CAT = {"film": "Films", "serie": "Series", "musique": "Musique", "revue": "Revues", "livre": "Livres", "cours": "Cours", "autre": "Autres"}
+        "revues": "revue", "revue": "revue", "livres": "livre", "livre": "livre", "cours": "cours", "applis": "appli", "appli": "appli", "autres": "autre"}
+DOSSIERS_CAT = {"film": "Films", "serie": "Series", "musique": "Musique", "revue": "Revues", "livre": "Livres", "cours": "Cours", "appli": "Applis", "autre": "Autres"}
 EXT_ST = {".srt", ".vtt", ".ass", ".ssa", ".sub"}
 EXT_IMG = {".jpg", ".jpeg", ".png", ".webp"}
 mimetypes.add_type("video/x-matroska", ".mkv")
