@@ -49,10 +49,11 @@ private fun mapSize(b: Long): String = if (b >= 1_000_000_000L) "%.1f Go".format
 
 /** Réglage du serveur de quartier : les cartes hors ligne de l'appli CoMaps, à télécharger ici puis à distribuer. */
 @Composable
-fun MapsSection(maps: MapStore, url: String?) {
+fun MapsSection(maps: MapStore, url: String?, onFetchApp: () -> Unit) {
     val tick by maps.changes.collectAsState()
     val prog by maps.progress.collectAsState()
     val local by produceState(emptyList<MapSet>(), tick, prog.running) { value = withContext(Dispatchers.IO) { maps.local() } }
+    val app by produceState<Pair<String, String>?>(null, tick, prog.running) { value = withContext(Dispatchers.IO) { maps.app() } }
     var pick by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().background(Px.Card, RoundedCornerShape(16.dp)).padding(16.dp, 12.dp)) {
@@ -64,22 +65,32 @@ fun MapsSection(maps: MapStore, url: String?) {
             Text("${regions.size} carte(s) · ${mapSize(s.bytes)} · série ${s.series}", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
             Text(regions.joinToString(", ") { it.substringAfterLast('_') }.ifBlank { "Carte du monde seulement" }, color = Px.Muted, fontSize = 12.sp, maxLines = 4)
         }
+        Spacer(Modifier.height(6.dp))
+        val a = app
+        if (a == null) Text("L'appli CoMaps n'est pas encore dans la Bibliothèque.", color = Px.Muted, fontSize = 13.sp)
+        else {
+            Text("Appli CoMaps ${a.first} dans la Bibliothèque (Applis)" + if (a.second.isNotBlank()) " · série ${a.second}" else "", color = Color.White, fontSize = 13.sp)
+            // L'appli partagée et les cartes doivent être de la même série, sinon CoMaps refusera les cartes.
+            if (a.second.isNotBlank() && local.isNotEmpty() && local.none { it.series == a.second })
+                Text("⚠️ Les cartes de ce serveur sont d'une autre série que cette appli : retélécharge les cartes dans la série ${a.second}.", color = Px.Warn, fontSize = 12.sp)
+        }
         if (prog.running) {
             Spacer(Modifier.height(8.dp))
             LinearProgressIndicator(progress = { if (prog.total > 0) prog.done / prog.total.toFloat() else 0f }, modifier = Modifier.fillMaxWidth(), color = Px.Accent, trackColor = Px.Card2)
             Text(if (prog.total > 0) "${prog.current.substringAfterLast('_')} · ${mapSize(prog.done)} sur ${mapSize(prog.total)}" else prog.message, color = Px.Muted, fontSize = 12.sp)
             TextButton(onClick = { maps.cancel() }) { Text("Arrêter", color = Px.Danger) }
         } else {
-            if (prog.message.isNotBlank()) Text(prog.message, color = if (prog.message == "Cartes prêtes") Px.Ok else Px.Warn, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+            if (prog.message.isNotBlank()) Text(prog.message, color = if (prog.message == "Cartes prêtes" || prog.message.contains("Bibliothèque")) Px.Ok else Px.Warn, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
             Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { pick = true }) { Text(if (local.isEmpty()) "Télécharger des cartes" else "Ajouter ou mettre à jour") }
                 if (local.isNotEmpty()) OutlinedButton(onClick = { confirmClear = true }) { Text("Effacer") }
             }
+            OutlinedButton(onClick = onFetchApp, modifier = Modifier.padding(top = 4.dp)) { Text(if (app == null) "Télécharger l'appli CoMaps (65 Mo)" else "Chercher une appli CoMaps plus récente") }
         }
         if (local.isNotEmpty()) {
             Spacer(Modifier.height(8.dp))
             Text("Pour les récupérer : dans CoMaps, Réglages → tout en bas → « Serveur de cartes personnalisé », taper ${url ?: "l'adresse du serveur (plus haut)"} puis télécharger la région comme d'habitude.", color = Px.AccentSoft, fontSize = 12.sp)
-            Text("CoMaps doit être de la même série que les cartes (elle est écrite dans CoMaps → À propos). Le plus simple : partage l'appli CoMaps par la Bibliothèque, tout le monde aura la même.", color = Px.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+            Text("CoMaps doit être de la même série que les cartes (elle est écrite dans CoMaps → À propos). Le plus simple : le bouton « Télécharger l'appli CoMaps » la met dans la Bibliothèque, tout le monde aura la même.", color = Px.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
         }
     }
     if (pick) MapPicker(maps, local) { pick = false }
@@ -98,7 +109,12 @@ private fun MapPicker(maps: MapStore, local: List<MapSet>, onClose: () -> Unit) 
     var query by remember { mutableStateOf("France") }
     val picked = remember { mutableStateListOf<String>() }
     LaunchedEffect(Unit) {
-        try { val l = withContext(Dispatchers.IO) { maps.series() }; series = l; chosen = l.firstOrNull { it.active } ?: l.firstOrNull() }
+        try {
+            val l = withContext(Dispatchers.IO) { maps.series() }; series = l
+            // Par défaut : la série de l'appli CoMaps partagée par ce serveur, sinon la plus récente.
+            val appSeries = withContext(Dispatchers.IO) { maps.app()?.second }
+            chosen = l.firstOrNull { it.id == appSeries } ?: l.firstOrNull { it.active } ?: l.firstOrNull()
+        }
         catch (e: Exception) { error = "Impossible de joindre CoMaps : il faut Internet pour télécharger les cartes la première fois." }
     }
     LaunchedEffect(chosen) {

@@ -58,6 +58,8 @@ class QuarterServer(private val ctx: Context, private val lib: Library) {
     val state = MutableStateFlow(ServerState())
     /** Cartes hors ligne pour l'appli CoMaps, servies aux téléphones réglés sur ce serveur. */
     val maps = MapStore(ctx)
+    /** Met la dernière appli CoMaps officielle dans la Bibliothèque (catégorie Applis). */
+    fun fetchCoMaps() = maps.downloadApp(lib)
 
     /** Allume ou éteint selon le réglage (appelé au démarrage du réseau et à chaque changement de réglage). */
     @Synchronized fun apply() { if (settings.serverMode) start() else stop() }

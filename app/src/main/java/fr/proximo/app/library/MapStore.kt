@@ -30,7 +30,7 @@ data class MapProgress(val running: Boolean = false, val done: Long = 0, val tot
  * /meta/maps.json (les versions) puis /maps/<série>/<version>/<carte>.mwm. Ce téléphone télécharge ces fichiers
  * une fois, tant qu'il y a Internet, puis les sert tels quels (seules les cartes officielles sont acceptées par CoMaps).
  */
-class MapStore(ctx: Context) {
+class MapStore(private val ctx: Context) {
     private val tag = "ProximoCartes"
     val root = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "cartes")
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -153,11 +153,63 @@ class MapStore(ctx: Context) {
         File(root, "meta/maps.json").writeText(m.toString())
     }
 
+    // ---------- l'appli CoMaps elle-même ----------
+    /** L'appli CoMaps déjà mise dans la Bibliothèque par ce téléphone : (version, série de cartes), ou null. */
+    fun app(): Pair<String, String>? = try { JSONObject(File(appDir, "app.json").readText()).let { it.getString("tag") to it.optString("series") } } catch (e: Exception) { null }
+    private val appDir = File(ctx.filesDir, "applis")
+
+    /**
+     * Télécharge la dernière appli CoMaps officielle (page des versions sur Codeberg) et la range dans la Bibliothèque,
+     * catégorie Applis : les téléphones autour la prennent et l'installent sans Internet.
+     * La série de cartes de cette version est lue dans l'appli téléchargée (à défaut, déduite de sa date).
+     */
+    @Synchronized fun downloadApp(lib: Library) {
+        if (job?.isActive == true) return
+        progress.value = MapProgress(true, message = "Recherche de l'appli CoMaps…")
+        job = scope.launch {
+            try {
+                val rel = org.json.JSONArray(text(RELEASES))
+                var tag = ""; var name = ""; var url = ""; var size = 0L
+                for (i in 0 until rel.length()) {
+                    val r = rel.getJSONObject(i); if (r.optBoolean("prerelease") || r.optBoolean("draft")) continue
+                    val assets = r.optJSONArray("assets") ?: continue
+                    for (k in 0 until assets.length()) { val a = assets.getJSONObject(k); val n = a.optString("name")
+                        if (n.startsWith("CoMaps-") && n.endsWith("-main-release.apk")) { tag = r.optString("tag_name"); name = n; url = a.optString("browser_download_url"); size = a.optLong("size") } }
+                    if (url.isNotBlank()) break
+                }
+                if (url.isBlank() || size <= 0) { progress.value = MapProgress(false, message = "Appli CoMaps introuvable sur sa page de téléchargement"); return@launch }
+                // « v2026.11.07-16 » -> 2026.11.07 ; sa série de cartes : la plus récente sortie avant cette date.
+                val date = tag.removePrefix("v").take(10)
+                val guess = try { series().map { it.id }.filter { it <= date }.maxOrNull() ?: "" } catch (e: Exception) { "" }
+                if (app()?.first == tag && File(appDir, name).length() == size) { progress.value = MapProgress(false, message = "CoMaps $tag est déjà dans la Bibliothèque"); return@launch }
+                appDir.mkdirs()
+                val f = File(appDir, name)
+                if (f.length() != size) fetch(url, f, MapRegion("Appli CoMaps", size)) { n -> progress.value = MapProgress(true, n, size, "Appli CoMaps") }
+                // La série de cartes est écrite dans l'appli elle-même (assets/countries.txt) : c'est elle qui fait foi.
+                val series = try { java.util.zip.ZipFile(f).use { z -> z.getEntry("assets/countries.txt")?.let { e -> z.getInputStream(e).use { inp -> val b = ByteArray(4000); val n = inp.read(b); if (n > 0) String(b, 0, n) else "" } } }
+                    ?.let { Regex("\"map_series\"\\s*:\\s*\"([0-9.]+)\"").find(it)?.groupValues?.get(1) } } catch (e: Exception) { null } ?: guess
+                val uri = androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f)
+                val desc = "Appli de cartes gratuite qui marche sans Internet : rues, chemins, guidage." + (if (series.isNotBlank()) " Série de cartes : $series." else "") +
+                    " Après l'installation : Réglages → tout en bas → Serveur de cartes personnalisé → l'adresse du serveur de quartier."
+                val msg = lib.add(uri, "CoMaps $tag (cartes sans Internet)", "appli", desc, LibScope.ALL)
+                if (listOf("illisible", "interrompue", "trop gros", "impossible").any { msg.contains(it, ignoreCase = true) }) { progress.value = MapProgress(false, message = "Appli CoMaps : $msg"); return@launch }
+                File(appDir, "app.json").writeText(JSONObject().put("tag", tag).put("series", series).put("file", name).toString())
+                appDir.listFiles()?.filter { it.name.endsWith(".apk") && it.name != name }?.forEach { it.delete() }
+                progress.value = MapProgress(false, size, size, message = "CoMaps $tag est dans la Bibliothèque, catégorie Applis")
+            } catch (e: Exception) {
+                Log.w(tag, "appli CoMaps", e)
+                progress.value = progress.value.copy(running = false, message = if (!isActive) "Arrêté : relance pour reprendre" else "Coupé (pas d'Internet ?) : relance pour reprendre")
+            } finally { changes.value = System.currentTimeMillis() }
+        }
+    }
+
     /** Efface toutes les cartes de ce téléphone serveur. */
     fun clear() { cancel(); root.deleteRecursively(); progress.value = MapProgress(); changes.value = System.currentTimeMillis() }
 
     companion object {
         const val META = "https://cdn-us-1.comaps.app/"
+        /** Les versions officielles de l'appli CoMaps (fichiers APK). */
+        const val RELEASES = "https://codeberg.org/api/v1/repos/comaps/comaps/releases?limit=10"
         /** La carte du monde et les côtes : toujours prises avec les régions. */
         val ALWAYS = setOf("World", "WorldCoasts")
     }

@@ -117,7 +117,7 @@ fun ServerScreen(onBack: () -> Unit) {
                 }
                 Spacer(Modifier.height(14.dp))
                 Section2("4. Cartes avec les rues (appli CoMaps)")
-                svc?.server?.maps?.let { MapsSection(it, url) }
+                svc?.server?.let { s -> MapsSection(s.maps, url) { s.fetchCoMaps() } }
                 Spacer(Modifier.height(10.dp))
                 Text("Conseil : laisse le serveur branché sur une prise ou une batterie. Pour beaucoup de films et plus de place, un Raspberry Pi fait le même travail (programme dans le dossier « raspberry » de Proximo).", color = Px.Muted, fontSize = 12.sp)
             }
