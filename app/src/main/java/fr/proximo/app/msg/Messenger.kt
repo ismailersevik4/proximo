@@ -48,6 +48,15 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
         } catch (_: Exception) {}
     }
     companion object {
+        /** Chiffres des réponses d'un sondage : un vote est une réaction avec l'un d'eux. */
+        val POLL_KEYS = listOf("1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣")
+        /** Lit un sondage : la question et ses réponses ; null si le texte n'en est pas un. */
+        fun parsePoll(body: String): Pair<String, List<String>>? {
+            val lines = body.lines().filter { it.isNotBlank() }
+            if (lines.size < 3 || !lines[0].startsWith("📊 ")) return null
+            val opts = lines.drop(1).take(POLL_KEYS.size).mapIndexed { i, l -> if (l.startsWith(POLL_KEYS[i] + " ")) l.removePrefix(POLL_KEYS[i] + " ") else return null }
+            return lines[0].removePrefix("📊 ") to opts
+        }
         /** Un wizz toutes les 30 s au plus vers un même contact. */
         const val WIZZ_EVERY_MS = 30_000L
         /** Au-delà de 10 min de retard, un wizz s'affiche sans sonner. */
@@ -68,7 +77,7 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
         }
         /** Aperçu d'un message sur une ligne (pour une réponse ou une réaction). */
         fun previewOf(m: Message): String = when (m.kind) {
-            Message.PHOTO -> "📷 Photo"; Message.VOICE -> "🎤 Vocal"; Message.VIDEO -> "🎬 Vidéo"; Message.LOC -> "📍 Position"; Message.SOS -> "🆘 SOS"; Message.WIZZ -> "👋 Wizz"; Message.GAME -> "🎮 Jeu"
+            Message.PHOTO -> "📷 Photo"; Message.VOICE -> "🎤 Vocal"; Message.VIDEO -> "🎬 Vidéo"; Message.LOC -> "📍 Position"; Message.SOS -> "🆘 SOS"; Message.WIZZ -> "👋 Wizz"; Message.POLL -> "📊 " + m.body.lineSequence().first().removePrefix("📊 "); Message.GAME -> "🎮 Jeu"
             else -> (splitQuote(m.body)?.second ?: m.body).replace('\n', ' ').trim()
         }.let { if (it.length > 70) cut(it, 70) + "…" else it }
         /** Coupe un texte sans casser un émoji en deux. */
@@ -152,6 +161,41 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
         shake(chat)
         event(if (core.peer(chat)?.linked == true) "Wizz envoyé" else "Wizz en attente : il ne sonnera que s'il arrive dans les 10 minutes")
     }
+
+    /** Sondage : une question et 2 à 6 réponses. Le texte reste lisible sur une version plus ancienne. */
+    fun sendPoll(chat: String, question: String, options: List<String>): Boolean {
+        val q = question.trim().replace('\n', ' ').take(200); val o = options.map { it.trim().replace('\n', ' ').take(80) }.filter { it.isNotBlank() }.take(POLL_KEYS.size)
+        if (q.isBlank() || o.size < 2) return false
+        sendMessage(chat, Message.POLL, "📊 $q\n" + o.withIndex().joinToString("\n") { (i, t) -> "${POLL_KEYS[i]} $t" }, null)
+        return true
+    }
+    val myId: String get() = me.id
+
+    // ---------- sirène SOS ----------
+    @Volatile private var sirenUntil = 0L
+    private val lastSiren = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    /** Sirène d'un SOS : 15 secondes sur le volume des alarmes (elle sonne même en mode silencieux). Une par personne toutes les 2 minutes. */
+    private fun siren(from: String) {
+        val now = System.currentTimeMillis()
+        if (settings.relayMode || now < sirenUntil || now - (lastSiren[from] ?: 0L) < 120_000) return
+        lastSiren[from] = now; sirenUntil = now + 15_000
+        Thread {
+            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val old = try { am.getStreamVolume(AudioManager.STREAM_ALARM) } catch (e: Exception) { -1 }
+            var tg: ToneGenerator? = null
+            try {
+                try { am.setStreamVolume(AudioManager.STREAM_ALARM, am.getStreamMaxVolume(AudioManager.STREAM_ALARM), 0) } catch (_: Exception) {}
+                tg = ToneGenerator(AudioManager.STREAM_ALARM, 100)
+                var high = true
+                while (System.currentTimeMillis() < sirenUntil) { tg.startTone(if (high) ToneGenerator.TONE_CDMA_HIGH_L else ToneGenerator.TONE_CDMA_LOW_L, 450); high = !high; Thread.sleep(470) }
+            } catch (e: Exception) { Log.w(tag, "sirène", e) } finally {
+                try { tg?.release() } catch (_: Exception) {}
+                if (old >= 0) try { am.setStreamVolume(AudioManager.STREAM_ALARM, old, 0) } catch (_: Exception) {}
+            }
+        }.start()
+    }
+    /** Coupe la sirène (dès qu'on ouvre Proximo). */
+    fun stopSiren() { sirenUntil = 0L }
 
     /** SOS : à tout le monde, prioritaire, avec ma position si on l'a. */
     fun sendSos(text: String, lat: Double?, lon: Double?) {
@@ -756,6 +800,8 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
             store(f, Db.ALL, from, name, inn, Message.SOS)
             val o = Db.jsonObj(inn.json.optString("b"))
             notify("🆘 SOS de $name", o.optString("t", "Besoin d'aide !"), Db.ALL, true)
+            // Un SOS tout frais déclenche la sirène ; un vieux SOS arrivé en retard se contente du bip.
+            if (System.currentTimeMillis() - inn.json.optLong("t", System.currentTimeMillis()) < 15 * 60_000L) siren(from)
         } else store(f, Db.ALL, from, name, inn, kind)
     }
 
@@ -795,7 +841,7 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
         if (isOpen && chat == from) sendRead(chat, listOf(mid))
         if (kind == Message.WIZZ) { onWizz(chat, from, senderName, now - sentAt, isOpen); return }
         val preview = when (kind) {
-            Message.PHOTO -> "📷 Photo"; Message.VOICE -> "🎤 Vocal (${body}s)"; Message.VIDEO -> "🎬 Vidéo (${body}s)"; Message.LOC -> "📍 Position"; Message.SOS -> "🆘 SOS"; else -> body
+            Message.PHOTO -> "📷 Photo"; Message.VOICE -> "🎤 Vocal (${body}s)"; Message.VIDEO -> "🎬 Vidéo (${body}s)"; Message.LOC -> "📍 Position"; Message.SOS -> "🆘 SOS"; Message.POLL -> "📊 Sondage : " + body.lineSequence().first().removePrefix("📊 "); else -> body
         }
         val title = if (chat == Db.ALL) "$senderName · Tout le monde" else if (db.group(chat) != null) "$senderName · ${db.group(chat)?.name}" else senderName
         if (kind != Message.SOS && !isOpen) notify(if (late) "$title · écrit le ${java.text.SimpleDateFormat("d MMM HH:mm", java.util.Locale.FRANCE).format(java.util.Date(sentAt))}" else title, preview, chat, false)

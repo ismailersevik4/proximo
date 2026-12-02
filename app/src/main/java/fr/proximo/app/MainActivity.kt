@@ -51,6 +51,7 @@ class MainActivity : ComponentActivity() {
         permissionsOk = requiredPermissions().all { ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED }
         if (Identity.get(this).isReady && permissionsOk) MeshService.start(this)
         MeshService.instance?.updater?.retryPendingInstall()
+        MeshService.instance?.messenger?.stopSiren()
     }
 
     override fun onPause() { isForeground = false; super.onPause() }

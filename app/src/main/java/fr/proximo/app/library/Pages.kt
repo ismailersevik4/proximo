@@ -44,7 +44,7 @@ class Pages(private val ctx: Context, private val lib: Library) {
     @Synchronized private fun all(): Snapshot {
         val t = lib.db.recordTick
         snap?.let { if (t == snapTick) return it }
-        val heads = lib.db.heads().filter { it.kind in LibRecords.VERSIONED }
+        val heads = lib.db.heads().filter { it.kind == "page" || it.kind == "post" || it.kind == "com" }
         parsed.keys.retainAll(heads.map { it.id }.toSet())
         val pages = ArrayList<LPage>(); val posts = ArrayList<LPost>(); val coms = ArrayList<LComment>()
         for (h in heads) {

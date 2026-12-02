@@ -47,10 +47,13 @@ fun ChatsScreen(onOpen: (String) -> Unit, onNewGroup: () -> Unit, onAdd: () -> U
     val svc by serviceState()
     var target by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<ChatSummary?>(null) }
 
+    var sos by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    if (sos) SosDialog { sos = false }
     Column(Modifier.fillMaxSize().background(Px.Bg)) {
         Row(Modifier.fillMaxWidth().padding(20.dp, 16.dp, 12.dp, 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
             Text("Discussions", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-            Row {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                androidx.compose.material3.TextButton(onClick = { sos = true }) { Text("🆘 SOS", color = Px.Danger, fontWeight = FontWeight.Bold) }
                 IconButton(onClick = onNewGroup) { Icon(Icons.Filled.GroupAdd, "Nouveau groupe", tint = Px.Accent) }
                 Box(Modifier.size(44.dp).background(Px.Accent, CircleShape).clickable(onClick = onAdd), contentAlignment = Alignment.Center) {
                     Icon(Icons.Filled.PersonAdd, "Ajouter un contact", tint = Px.Bg)
@@ -114,7 +117,7 @@ private fun ChatRow(c: ChatSummary, online: Boolean?, peers: List<fr.proximo.app
                     m == null -> if (isAll) "Parle à tous les téléphones autour de toi" else "Aucun message"
                     m.status == Message.PENDING && m.mine -> if (peers.isEmpty()) "⏳ En attente · personne à portée" else "⏳ En attente d'envoi"
                     else -> (if (m.mine) "Toi : " else "") + when (m.kind) {
-                        Message.PHOTO -> "📷 Photo"; Message.VOICE -> "🎤 Vocal · ${m.body}s"; Message.VIDEO -> "🎬 Vidéo · ${m.body}s"; Message.LOC -> "📍 Position partagée"; Message.SOS -> "🆘 SOS"; Message.WIZZ -> "👋 Wizz"; else -> fr.proximo.app.msg.Messenger.splitQuote(m.body)?.second ?: m.body
+                        Message.PHOTO -> "📷 Photo"; Message.VOICE -> "🎤 Vocal · ${m.body}s"; Message.VIDEO -> "🎬 Vidéo · ${m.body}s"; Message.LOC -> "📍 Position partagée"; Message.POLL -> "📊 Sondage : " + m.body.lineSequence().first().removePrefix("📊 "); Message.SOS -> "🆘 SOS"; Message.WIZZ -> "👋 Wizz"; else -> fr.proximo.app.msg.Messenger.splitQuote(m.body)?.second ?: m.body
                     }
                 }
                 Text(preview, color = if (m?.status == Message.PENDING && m.mine) Px.Warn else if (isAll) Px.AccentSoft else if (c.unread > 0) Color.White else Px.Muted, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))

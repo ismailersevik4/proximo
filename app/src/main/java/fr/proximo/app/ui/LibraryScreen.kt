@@ -109,7 +109,7 @@ fun LibThumb(item: LibItem, size: Dp) {
 }
 
 @Composable
-fun LibraryScreen(onOpen: (String) -> Unit, onModeration: () -> Unit, onOpenPage: (String) -> Unit = {}, onOpenPost: (String) -> Unit = {}, onEditMyPage: () -> Unit = {}) {
+fun LibraryScreen(onOpen: (String) -> Unit, onModeration: () -> Unit, onOpenPage: (String) -> Unit = {}, onOpenPost: (String) -> Unit = {}, onEditMyPage: () -> Unit = {}, onOpenChat: (String) -> Unit = {}) {
     val ctx = LocalContext.current
     val svc by serviceState()
     val lib = svc?.library
@@ -117,7 +117,7 @@ fun LibraryScreen(onOpen: (String) -> Unit, onModeration: () -> Unit, onOpenPage
     var query by rememberSaveable { mutableStateOf("") }
     var cat by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf(0) } // 0 = tout, 1 = à portée, 2 = sur mon téléphone
-    var section by rememberSaveable { mutableStateOf(0) } // 0 = fichiers, 1 = pages du quartier
+    var section by rememberSaveable { mutableStateOf(0) } // 0 = fichiers, 1 = pages du quartier, 2 = quartier (annonces, carte, compétences)
     val entries by libState(emptyList<LibEntry>()) { it.catalogue() }
     val canMod by libState(false) { it.canModerate() }
     val pendingReports by libState(0) { if (it.canModerate()) it.mod().pending.size else 0 }
@@ -142,15 +142,17 @@ fun LibraryScreen(onOpen: (String) -> Unit, onModeration: () -> Unit, onOpenPage
                 Icon(Icons.Filled.Add, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Ajouter", fontWeight = FontWeight.Bold)
             }
         }
-        Row(Modifier.fillMaxWidth().padding(12.dp, 2.dp, 12.dp, 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(12.dp, 2.dp, 12.dp, 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Chip("📁 Fichiers", section == 0) { section = 0 }
-            Chip("📄 Pages du quartier", section == 1) { section = 1 }
+            Chip("📄 Pages", section == 1) { section = 1 }
+            Chip("🏘️ Quartier", section == 2) { section = 2 }
         }
         if (lib == null) {
             Text("Le réseau Proximo ne tourne pas : la Bibliothèque a besoin de lui pour trouver les fichiers des voisins.", color = Px.Warn, fontSize = 14.sp, modifier = Modifier.padding(16.dp))
             return@Column
         }
         if (section == 1) { PagesTab(onOpenPage, onOpenPost, onEditMyPage); return@Column }
+        if (section == 2) { QuartierTab(onOpenChat); return@Column }
         OutlinedTextField(query, { query = it.take(60) }, placeholder = { Text("Chercher un titre, un auteur…") }, singleLine = true,
             leadingIcon = { Icon(Icons.Filled.Search, null, tint = Px.Muted) }, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp))
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(12.dp, 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {

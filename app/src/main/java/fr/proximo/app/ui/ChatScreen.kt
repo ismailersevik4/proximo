@@ -114,6 +114,7 @@ fun ChatScreen(chat: String, onBack: (() -> Unit)?, onOpenContacts: () -> Unit, 
     var membersDialog by remember { mutableStateOf(false) }
     var blockSender by remember { mutableStateOf<Message?>(null) }
     val reactions by dbState(emptyMap<String, List<String>>()) { it.reactions(chat) }
+    val myReactions by dbState(emptyMap<String, String>()) { it.reactionsOf(chat, fr.proximo.app.core.Identity.get(ctx).id) }
     val accepted by dbState(emptyList<fr.proximo.app.core.Contact>()) { it.acceptedContacts() }
     // Prise Wi-Fi directe ouverte avec ce contact ? (relu toutes les 3 s)
     val wifiLink by androidx.compose.runtime.produceState(false, svc, chat) {
@@ -129,6 +130,7 @@ fun ChatScreen(chat: String, onBack: (() -> Unit)?, onOpenContacts: () -> Unit, 
     var recording by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var sosDialog by remember { mutableStateOf(false) }
+    var pollDialog by remember { mutableStateOf(false) }
     var clearDialog by remember { mutableStateOf(false) }
     var leaveDialog by remember { mutableStateOf(false) }
     var blockDialog by remember { mutableStateOf(false) }
@@ -237,7 +239,8 @@ fun ChatScreen(chat: String, onBack: (() -> Unit)?, onOpenContacts: () -> Unit, 
                 IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "Menu", tint = Color.White) }
                 DropdownMenu(menu, { menu = false }) {
                     if (group != null) DropdownMenuItem(text = { Text("Membres du groupe (${group!!.members.size})") }, onClick = { menu = false; membersDialog = true })
-                    if (!isAll && (group != null || contact?.accepted == true)) DropdownMenuItem(text = { Text(if (group != null) "🎮 Lancer un quiz" else "🎮 Jouer ensemble") }, onClick = { menu = false; onGames(chat) })
+                    if (!isAll && (group != null || contact?.accepted == true)) DropdownMenuItem(text = { Text("🎮 Jouer ensemble") }, onClick = { menu = false; onGames(chat) })
+                    if (isAll || group != null || contact?.accepted == true) DropdownMenuItem(text = { Text("📊 Faire un sondage") }, onClick = { menu = false; pollDialog = true })
                     if (!isAll && group == null && contact?.accepted == true) DropdownMenuItem(text = { Text("Tester la liaison") }, onClick = { menu = false; svc?.messenger?.let { m -> Thread { m.testLink(chat) }.start() } })
                     DropdownMenuItem(text = { Text("Effacer la discussion") }, onClick = { menu = false; clearDialog = true })
                     if (!isAll && group == null && contact?.blocked != true) DropdownMenuItem(text = { Text(if (contact != null) "Bloquer ce contact" else "Bloquer ce téléphone", color = Px.Danger) }, onClick = { menu = false; blockDialog = true })
@@ -253,7 +256,7 @@ fun ChatScreen(chat: String, onBack: (() -> Unit)?, onOpenContacts: () -> Unit, 
                 if (i == 0 || dayLabel(messages[i - 1].shownAt) != day) DaySeparator(day)
                 Bubble(
                     m, showName = isAll || group != null, contactName = { id -> names[id] ?: peers.firstOrNull { it.id == id }?.name },
-                    reactions = reactions[m.mid].orEmpty(),
+                    reactions = reactions[m.mid].orEmpty(), myReaction = myReactions[m.mid],
                     onReply = { replyTo = m },
                     onReact = { e -> svc?.messenger?.react(chat, m, e) },
                     // Expéditeur qui n'est pas dans mes contacts (« Tout le monde », groupe, inconnu) : on peut le bloquer d'ici.
@@ -435,16 +438,8 @@ fun ChatScreen(chat: String, onBack: (() -> Unit)?, onOpenContacts: () -> Unit, 
         )
     }
 
-    if (sosDialog) {
-        var sosText by remember { mutableStateOf("Besoin d'aide !") }
-        AlertDialog(
-            onDismissRequest = { sosDialog = false }, containerColor = Px.Card,
-            title = { Text("Envoyer un SOS", color = Px.Danger, fontWeight = FontWeight.Bold) },
-            text = { Column { Text(if (Locations.allowed(ctx)) "Tous les téléphones à portée recevront une alerte sonore avec ta position." else "Tous les téléphones à portée recevront une alerte sonore. Ta position ne sera pas jointe : elle n'est pas autorisée dans les réglages Android de Proximo.", color = Px.Muted); Spacer(Modifier.height(10.dp)); OutlinedTextField(sosText, { sosText = it }, singleLine = true, modifier = Modifier.fillMaxWidth()) } },
-            confirmButton = { TextButton(onClick = { sosDialog = false; scope.launch { val l = Locations.current(ctx, maxWaitMs = 3000); svc?.messenger?.sendSos(sosText, l?.latitude, l?.longitude) } }) { Text("ENVOYER LE SOS", color = Px.Danger, fontWeight = FontWeight.Bold) } },
-            dismissButton = { TextButton(onClick = { sosDialog = false }) { Text("Annuler", color = Px.Muted) } },
-        )
-    }
+    if (sosDialog) SosDialog { sosDialog = false }
+    if (pollDialog) PollDialog({ pollDialog = false }) { q, o -> svc?.messenger?.sendPoll(chat, q, o) }
 }
 
 fun openSafely(ctx: android.content.Context, intent: Intent) {
@@ -465,7 +460,7 @@ private fun DaySeparator(day: String) {
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun Bubble(m: Message, showName: Boolean, contactName: (String) -> String?, reactions: List<String> = emptyList(), onReply: () -> Unit = {}, onReact: (String) -> Unit = {}, onBlock: (() -> Unit)? = null) {
+private fun Bubble(m: Message, showName: Boolean, contactName: (String) -> String?, reactions: List<String> = emptyList(), myReaction: String? = null, onReply: () -> Unit = {}, onReact: (String) -> Unit = {}, onBlock: (() -> Unit)? = null) {
     val ctx = LocalContext.current
     if (m.kind == Message.SYS) { Box(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.Center) { Text(m.body, color = Px.Muted, fontSize = 12.sp) }; return }
     val isSos = m.kind == Message.SOS
@@ -522,6 +517,10 @@ private fun Bubble(m: Message, showName: Boolean, contactName: (String) -> Strin
                     if (o.has("lat")) Text("Voir la position", color = Px.Accent, fontSize = 14.sp, modifier = Modifier.clickable { openSafely(ctx, Intent(Intent.ACTION_VIEW, Uri.parse("geo:${o.optDouble("lat")},${o.optDouble("lon")}?q=${o.optDouble("lat")},${o.optDouble("lon")}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) })
                     if (!m.mine && o.has("lat") && o.has("lon") && okPos(o.optDouble("lat"), o.optDouble("lon"))) PositionInfo(o.optDouble("lat"), o.optDouble("lon"))
                 }
+                Message.POLL -> {
+                    val poll = remember(m.body) { Messenger.parsePoll(m.body) }
+                    if (poll == null) Text(m.body, color = Color.White, fontSize = 15.sp) else PollView(poll.first, poll.second, reactions, myReaction, onReact)
+                }
                 Message.WIZZ -> {
                     Text(if (m.mine) "👋 Wizz envoyé" else "👋 Wizz !", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                     if (!m.mine && m.received - m.time > fr.proximo.app.msg.Messenger.WIZZ_FRESH_MS) Text("Arrivé en retard : n'a pas sonné", color = Px.Warn, fontSize = 11.sp)
@@ -537,8 +536,10 @@ private fun Bubble(m: Message, showName: Boolean, contactName: (String) -> Strin
                     } else Text(m.body, color = Color.White, fontSize = 15.sp)
                 }
             }
-            if (reactions.isNotEmpty()) Text(
-                reactions.groupingBy { it }.eachCount().entries.joinToString("  ") { (e, n) -> if (n > 1) "$e $n" else e },
+            // Sous un sondage, les chiffres sont des votes (déjà comptés dans les barres) : seules les autres réactions s'affichent.
+            val shown = if (m.kind == Message.POLL) reactions.filter { it !in Messenger.POLL_KEYS } else reactions
+            if (shown.isNotEmpty()) Text(
+                shown.groupingBy { it }.eachCount().entries.joinToString("  ") { (e, n) -> if (n > 1) "$e $n" else e },
                 fontSize = 14.sp, modifier = Modifier.padding(top = 3.dp).background(Color.Black.copy(alpha = 0.22f), RoundedCornerShape(10.dp)).padding(horizontal = 8.dp, vertical = 2.dp),
             )
             if (m.late) Text("Reçu ${stamp(m.received).lowercase()} · écrit ${stamp(m.time).lowercase()}", color = Px.Warn, fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp))

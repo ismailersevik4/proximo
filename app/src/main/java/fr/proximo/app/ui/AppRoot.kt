@@ -146,7 +146,7 @@ fun AppRoot(activity: MainActivity) {
                 composable("contacts") { ContactsScreen(onBack = { nav.popBackStack() }, onOpenChat = { nav.navigate("chat/$it") }) }
                 composable("newgroup") { NewGroupScreen(onBack = { nav.popBackStack() }, onCreated = { nav.popBackStack(); nav.navigate("chat/$it") }) }
                 composable("settings") { SettingsScreen(onBack = { nav.popBackStack() }) }
-                composable("library") { LibraryScreen(onOpen = { nav.navigate("lib/$it") }, onModeration = { nav.navigate("moderation") }, onOpenPage = { nav.navigate("page/$it") }, onOpenPost = { nav.navigate("post/$it") }, onEditMyPage = { nav.navigate("mypage") }) }
+                composable("library") { LibraryScreen(onOpenChat = { nav.navigate("chat/$it") }, onOpen = { nav.navigate("lib/$it") }, onModeration = { nav.navigate("moderation") }, onOpenPage = { nav.navigate("page/$it") }, onOpenPost = { nav.navigate("post/$it") }, onEditMyPage = { nav.navigate("mypage") }) }
                 composable("page/{id}") { e -> PageScreen(e.arguments?.getString("id") ?: "", onBack = { nav.popBackStack() }, onOpenPost = { nav.navigate("post/$it") }, onNewPost = { nav.navigate("postedit/new") }, onEditPage = { nav.navigate("mypage") }, onChat = { nav.navigate("chat/$it") }) }
                 composable("post/{id}") { e -> PostScreen(e.arguments?.getString("id") ?: "", onBack = { nav.popBackStack() }, onOpenPage = { nav.navigate("page/$it") }, onEdit = { nav.navigate("postedit/$it") }) }
                 composable("mypage") { EditPageScreen(onBack = { nav.popBackStack() }, onSaved = { id -> nav.popBackStack(); nav.navigate("page/$id") { launchSingleTop = true } }) }

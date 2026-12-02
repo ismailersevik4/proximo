@@ -87,11 +87,22 @@ object LibRecords {
         return LibRecord(idOf(kind, d, sig), kind, subjectOf(kind, data), data.optString("by", data.optString("a")), data.optLong("t"), json, if (kind == "item") data.optString("sc", LibScope.ALL) else "")
     }
 
-    private fun subjectOf(kind: String, d: JSONObject) = when (kind) { "item" -> d.optString("cid"); "rep" -> d.optString("c"); "page" -> d.optString("pg"); "post", "com" -> d.optString("id"); else -> d.optString("s") }
+    private fun subjectOf(kind: String, d: JSONObject) = when (kind) { "item" -> d.optString("cid"); "rep" -> d.optString("c"); "page" -> d.optString("pg"); "post", "com", "ad", "poi" -> d.optString("id"); "skill" -> d.optString("sk"); else -> d.optString("s") }
     /** Identifiant de la page d'un téléphone (une page par personne, comme un Skyblog). */
     fun pageIdOf(authorId: String): String = Hex.enc(Crypto.sha256("proximo-page|$authorId".toByteArray()).copyOfRange(0, 16))
     /** Les fiches qui ont des versions : seule la plus récente de chaque auteur compte. */
-    val VERSIONED = setOf("page", "post", "com")
+    val VERSIONED = setOf("page", "post", "com", "ad", "poi", "skill")
+    /** Identifiant de la fiche « compétences » d'un téléphone (une par personne). */
+    fun skillIdOf(authorId: String): String = Hex.enc(Crypto.sha256("proximo-skill|$authorId".toByteArray()).copyOfRange(0, 16))
+    /** Petites annonces. */
+    val AD_CATS = listOf("donne" to "Je donne", "cherche" to "Je cherche", "echange" to "J'échange", "vends" to "Je vends", "service" to "Coup de main")
+    /** Points de la carte partagée. */
+    val POI_CATS = listOf("eau" to "Eau", "nourriture" to "Nourriture", "soins" to "Soins", "abri" to "Abri", "courant" to "Courant, recharge", "rdv" to "Point de rendez-vous", "danger" to "Danger", "autre" to "Autre")
+    /** Annuaire des compétences. */
+    val SKILL_CATS = listOf("sante" to "Santé, premiers secours", "elec" to "Électricité", "plomberie" to "Plomberie, eau", "meca" to "Mécanique", "batiment" to "Bâtiment, bricolage", "cuisine" to "Cuisine, conserves",
+        "jardin" to "Jardin, potager", "radio" to "Radio, informatique", "enfants" to "Garde d'enfants, école", "langues" to "Langues, traduction", "transport" to "Transport, véhicule", "couture" to "Couture, réparation", "autre" to "Autre")
+    const val AD_MAX_DAYS = 30; const val POI_MAX_DAYS = 90
+    private const val DAY = 24 * 3600_000L
     val PAGE_CATS = listOf("services" to "Services", "troc" to "Troc et dons", "infos" to "Infos du quartier", "asso" to "Associations", "boutique" to "Boutiques", "blog" to "Blogs")
     private fun photosOk(a: org.json.JSONArray?, max: Int) = a == null || (a.length() <= max && (0 until a.length()).all { a.optString(it).length in 1..70_000 })
 
@@ -122,6 +133,15 @@ object LibRecords {
                 "post" -> data.optString("a") == signer && HEX32.matches(data.optString("id")) && data.optString("pg") == pageIdOf(signer) &&
                     data.optString("n").length <= 120 && data.optString("tx").length <= 6000 && photosOk(data.optJSONArray("ph"), 3)
                 "com" -> data.optString("a") == signer && HEX32.matches(data.optString("id")) && HEX32.matches(data.optString("po")) && data.optString("tx").length <= 600
+                // Quartier : annonces et points de carte (avec une date de fin), compétences (une fiche par personne).
+                "ad" -> data.optString("a") == signer && HEX32.matches(data.optString("id")) && AD_CATS.any { it.first == data.optString("c") } && data.optString("n").length <= 100 &&
+                    data.optString("tx").length <= 1500 && data.optString("ct").length <= 200 && data.optString("ph").length <= 70_000 &&
+                    data.optLong("x") > t && data.optLong("x") <= t + AD_MAX_DAYS * DAY + 3600_000L && data.optLong("x") > now - DAY
+                "poi" -> data.optString("a") == signer && HEX32.matches(data.optString("id")) && POI_CATS.any { it.first == data.optString("c") } && data.optString("n").length <= 80 &&
+                    data.optString("tx").length <= 400 && data.optDouble("la", 999.0) in -90.0..90.0 && data.optDouble("lo", 999.0) in -180.0..180.0 &&
+                    data.optLong("x") > t && data.optLong("x") <= t + POI_MAX_DAYS * DAY + 3600_000L && data.optLong("x") > now - DAY
+                "skill" -> data.optString("a") == signer && data.optString("sk") == skillIdOf(signer) && data.optString("tx").length <= 400 && data.optString("ct").length <= 200 &&
+                    (data.optJSONArray("l")?.let { a -> a.length() <= 13 && (0 until a.length()).all { i -> SKILL_CATS.any { it.first == a.optString(i) } } } ?: false)
                 "mod" -> data.optString("by") == signer && data.optString("a") in ACTIONS && data.optString("s").isNotBlank() &&
                     (data.optString("a") !in ADMIN_ONLY || pub.contentEquals(ADMIN_PUB)) &&
                     // Nomination : la clé du modérateur est jointe, et son empreinte doit être l'identifiant nommé.

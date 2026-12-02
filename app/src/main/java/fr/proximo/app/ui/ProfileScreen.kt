@@ -108,7 +108,7 @@ fun ProfileScreen(onContacts: () -> Unit, onSettings: () -> Unit, onServer: () -
             val modeLabel = remember(tick) { when (settings.mode) { Modes.PORTEE -> "Priorité portée"; Modes.BATTERIE -> "Priorité batterie"; else -> "Normal" } }
             MenuRow("Mode de connexion", modeLabel, onSettings)
             MenuRow("Réglages", "Sons, vocaux, inconnus, mises à jour…", onSettings)
-            MenuRow("Jeux", "Morpion, puissance 4, tavla, quiz", onGames)
+            MenuRow("Jeux", "Échecs, dames, okey, belote, tavla, quiz…", onGames)
             MenuRow("Serveur de quartier", if (remember(tick) { settings.serverMode }) "Allumé" else "Éteint", onServer)
             MenuRow("Partager Proximo", "Quick Share, Bluetooth…", { scope.launch { shareProximo(ctx) } }, last = true)
         }

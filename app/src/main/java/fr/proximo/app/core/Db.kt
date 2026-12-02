@@ -40,6 +40,8 @@ data class Message(
         const val REACT = "react"
         /** Coup de jeu (morpion, puissance 4, tavla, quiz) : n'est pas affiché comme un message, il va à la partie. */
         const val GAME = "game"
+        /** Sondage : la question et les réponses ; chaque vote est une réaction chiffre (1️⃣, 2️⃣…) sur ce message. */
+        const val POLL = "poll"
     }
 }
 
@@ -148,6 +150,8 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "proximo.db",
     /** Réactions d'une discussion : identifiant du message -> émojis, dans l'ordre d'arrivée. */
     fun reactions(chat: String): Map<String, List<String>> =
         q("SELECT mid, emoji FROM reactions WHERE chat=? ORDER BY t", chat) { it.getString(0) to it.getString(1) }.groupBy({ it.first }, { it.second })
+    /** Ma réaction à chaque message de la discussion (pour montrer mon vote dans un sondage). */
+    fun reactionsOf(chat: String, sender: String): Map<String, String> = q("SELECT mid, emoji FROM reactions WHERE chat=? AND sender=?", chat, sender) { it.getString(0) to it.getString(1) }.toMap()
     /** Le message d'une discussion dont l'identifiant commence par ces caractères hexadécimaux. */
     fun messageByPrefix(chat: String, prefix: String): Message? =
         if (prefix.length < 8 || prefix.any { it !in "0123456789abcdef" }) null

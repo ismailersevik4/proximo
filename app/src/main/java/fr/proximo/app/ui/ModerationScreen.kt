@@ -74,7 +74,7 @@ fun ModerationScreen(onBack: () -> Unit, onOpen: (String) -> Unit, onOpenPage: (
             reports = m.pending.map { it to item(it.cid) },
             hidden = m.hidden.entries.sortedByDescending { it.value.first }.map { Triple(it.key, item(it.key), it.value.second) },
             banned = m.banned.entries.sortedByDescending { it.value.first }.map { it.key to it.value.second },
-            described = (m.pending.map { it.cid } + m.hidden.keys).associateWith { l.pages.describe(it) }.filterValues { it != null }.mapValues { it.value!! },
+            described = (m.pending.map { it.cid } + m.hidden.keys).associateWith { l.pages.describe(it) ?: l.quartier.describe(it) }.filterValues { it != null }.mapValues { it.value!! },
             moderators = mods,
             candidates = contacts.filter { it.id !in modIds && it.sigPub.size == 32 }.map { it.id to it.name },
         )

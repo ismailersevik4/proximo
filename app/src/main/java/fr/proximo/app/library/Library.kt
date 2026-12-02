@@ -76,7 +76,7 @@ class Library(private val ctx: Context, private val core: MeshCore) {
             while (true) {
                 delay(400)
                 try { tickDownloads() } catch (e: Exception) { Log.e(tag, "réceptions", e) }
-                if (++n % 1500 == 0) try { db.purge(System.currentTimeMillis()) } catch (e: Exception) { Log.e(tag, "ménage", e) } // toutes les 10 min
+                if (++n % 1500 == 0) try { db.purge(System.currentTimeMillis()); quartier.purgeExpired() } catch (e: Exception) { Log.e(tag, "ménage", e) } // toutes les 10 min
                 if (n % 25 == 0) cleanAvailability()
             }
         }
@@ -302,6 +302,8 @@ class Library(private val ctx: Context, private val core: MeshCore) {
 
     /** Les Pages du quartier (Skyblog) : pages, articles, commentaires, abonnements. */
     val pages = Pages(ctx, this)
+    /** Le quartier : petites annonces, carte partagée, annuaire des compétences. */
+    val quartier = Quartier(ctx, this)
 
     /**
      * Enregistre une fiche. Pour une page, un article ou un commentaire, seule la version la plus récente de son
