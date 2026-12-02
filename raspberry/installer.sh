@@ -26,8 +26,10 @@ apt-get update -qq && apt-get install -y -qq python3 ffmpeg || echo "   ffmpeg p
 
 echo "== 2/5 Programme"
 install -d /opt/proximo/web /etc/proximo "$BIB"
-for d in Films Series Musique Revues Livres Cours Autres; do install -d "$BIB/$d"; done
+for d in Films Series Musique Revues Livres Cours Applis Autres; do install -d "$BIB/$d"; done
 install -m 755 proximo_serveur.py /opt/proximo/proximo_serveur.py
+install -m 755 cartes.py /opt/proximo/cartes.py
+mkdir -p /srv/proximo/cartes
 install -m 644 web/index.html /opt/proximo/web/index.html
 if [ ! -s /etc/proximo/code-admin ]; then
   tr -dc '0-9' </dev/urandom | head -c 6 > /etc/proximo/code-admin

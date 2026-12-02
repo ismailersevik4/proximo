@@ -26,6 +26,20 @@ Le Raspberry Pi crée le Wi-Fi **« Proximo-Quartier »**. Tout téléphone qui 
 - **Sous-titres** : même nom que la vidéo, avec la langue : `Mon film.mp4` + `Mon film.fr.srt` (ou `.tr.srt`). Le navigateur les propose dans le lecteur.
 - **Vignettes** : une image `Mon film.jpg` à côté de la vidéo, sinon elle est faite automatiquement (ffmpeg).
 
+## Distribuer les cartes avec les rues (appli CoMaps)
+
+CoMaps est une appli de cartes gratuite qui marche sans Internet (la jumelle d'Organic Maps). Elle peut prendre ses cartes sur ce serveur au lieu d'Internet.
+
+1. Tant qu'il y a Internet, sur le Raspberry :
+   ```
+   sudo python3 /opt/proximo/cartes.py liste France_Rhone
+   sudo python3 /opt/proximo/cartes.py prendre France_Rhone-Alpes_Rhone France_Rhone-Alpes_Loire
+   ```
+   `prendre France` télécharge toute la France (92 cartes, 5,5 Go). Une commande coupée se relance : elle reprend où elle s'était arrêtée. `etat` montre ce qui est là, `maj` met à jour.
+2. Sur chaque téléphone, dans CoMaps : Réglages → tout en bas → « Serveur de cartes personnalisé » → l'adresse du serveur (par exemple `http://10.42.0.1`), puis télécharger la région comme d'habitude.
+
+À savoir : une version de CoMaps n'accepte que les cartes de sa « série » (écrite dans CoMaps → À propos). `cartes.py series` montre les séries ; `--serie 2026.06.28` en choisit une autre que la plus récente. Le plus simple est de déposer aussi l'APK de CoMaps dans le dossier `Applis` : tout le monde aura la même version.
+
 ## Bon à savoir
 
 - Les navigateurs lisent les **MP4 (H.264 + AAC)**, le MP3 et le WebM. Pour un MKV ou un AVI, la page propose de le télécharger et de l'ouvrir avec VLC (ou avec Proximo, qui a le lecteur VLC). Le plus simple : mettre les films en MP4.

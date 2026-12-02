@@ -115,6 +115,9 @@ fun ServerScreen(onBack: () -> Unit) {
                         Switch(autoFetch, { settings.serverAutoFetch = it }, colors = SwitchDefaults.colors(checkedThumbColor = Px.Bg, checkedTrackColor = Px.Accent))
                     }
                 }
+                Spacer(Modifier.height(14.dp))
+                Section2("4. Cartes avec les rues (appli CoMaps)")
+                svc?.server?.maps?.let { MapsSection(it, url) }
                 Spacer(Modifier.height(10.dp))
                 Text("Conseil : laisse le serveur branché sur une prise ou une batterie. Pour beaucoup de films et plus de place, un Raspberry Pi fait le même travail (programme dans le dossier « raspberry » de Proximo).", color = Px.Muted, fontSize = 12.sp)
             }

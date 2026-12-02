@@ -29,6 +29,8 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 DOSSIER = os.environ.get("PROXIMO_BIBLIO", "/srv/proximo/bibliotheque")
+# Cartes hors ligne pour l'appli CoMaps (remplies par cartes.py) : maps/<série>/<version>/<carte>.mwm et meta/maps.json.
+CARTES = os.environ.get("PROXIMO_CARTES", "/srv/proximo/cartes")
 PORT = int(os.environ.get("PROXIMO_PORT", "80"))
 NOM = os.environ.get("PROXIMO_NOM", "Serveur de quartier Proximo")
 FICHIER_CODE = os.environ.get("PROXIMO_CODE_FICHIER", "/etc/proximo/code-admin")
@@ -224,6 +226,13 @@ class Gestion(BaseHTTPRequestHandler):
         q = urllib.parse.parse_qs(u.query)
         with verrou:
             par_id, st, items = catalogue["par_id"], catalogue["st"], catalogue["items"]
+        # CoMaps réglé sur ce serveur vient y chercher la liste des versions, puis ses cartes (avec reprise).
+        if chemin == "/meta/maps.json" or chemin.startswith("/maps/"):
+            racine = os.path.realpath(CARTES)
+            cible = os.path.realpath(os.path.join(racine, chemin.lstrip("/")))
+            if not cible.startswith(racine + os.sep) or not os.path.isfile(cible) or cible.endswith(".part"):
+                return self.envoyer(404)
+            return self.fichier(cible, "application/json" if cible.endswith(".json") else "application/octet-stream", None)
         if chemin == "/api/info":
             return self.json({"nom": NOM, "type": "raspberry", "fichiers": len(items), "admin": bool(code_admin()), "pages": False})
         if chemin == "/api/catalogue":

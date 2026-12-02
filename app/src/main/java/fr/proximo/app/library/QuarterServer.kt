@@ -56,6 +56,8 @@ class QuarterServer(private val ctx: Context, private val lib: Library) {
     @Volatile private var server: ServerSocket? = null
     private var reservation: WifiManager.LocalOnlyHotspotReservation? = null
     val state = MutableStateFlow(ServerState())
+    /** Cartes hors ligne pour l'appli CoMaps, servies aux téléphones réglés sur ce serveur. */
+    val maps = MapStore(ctx)
 
     /** Allume ou éteint selon le réglage (appelé au démarrage du réseau et à chaque changement de réglage). */
     @Synchronized fun apply() { if (settings.serverMode) start() else stop() }
@@ -185,6 +187,8 @@ class QuarterServer(private val ctx: Context, private val lib: Library) {
             val full = parts[1]
             val path = URLDecoder.decode(full.substringBefore('?'), "UTF-8")
             val query = full.substringAfter('?', "")
+            // CoMaps réglé sur ce serveur : la liste des versions, puis ses cartes (avec reprise).
+            maps.file(path)?.let { f -> sendRaw(out, f, range, method); return }
             when {
                 path == "/api/info" -> json(out, JSONObject().put("nom", "Serveur de quartier de ${me.name}").put("type", "android").put("fichiers", webItems().size).put("admin", false).put("pages", true).put("quartier", true), method)
                 path == "/api/catalogue" -> {
@@ -271,6 +275,31 @@ class QuarterServer(private val ctx: Context, private val lib: Library) {
     private fun respond(out: OutputStream, status: String, type: String, body: ByteArray, method: String) {
         out.write("HTTP/1.1 $status\r\nContent-Type: $type\r\nContent-Length: ${body.size}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n".toByteArray())
         if (method != "HEAD") out.write(body)
+        out.flush()
+    }
+
+    /** Envoi d'un fichier du disque (cartes), avec les plages (Range) pour reprendre un téléchargement coupé. */
+    private fun sendRaw(out: OutputStream, f: java.io.File, range: String?, method: String) {
+        val size = f.length()
+        var start = 0L; var end = size - 1
+        range?.removePrefix("bytes=")?.split(",")?.firstOrNull()?.let { r ->
+            val a = r.substringBefore('-').trim(); val b = r.substringAfter('-', "").trim()
+            if (a.isEmpty() && b.isNotEmpty()) start = maxOf(0, size - (b.toLongOrNull() ?: 0))
+            else { start = a.toLongOrNull() ?: 0; if (b.isNotEmpty()) end = minOf(size - 1, b.toLongOrNull() ?: end) }
+        }
+        if (size == 0L || start >= size || start > end) { out.write("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */$size\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray()); out.flush(); return }
+        val len = end - start + 1
+        val h = StringBuilder(if (range != null) "HTTP/1.1 206 Partial Content\r\n" else "HTTP/1.1 200 OK\r\n")
+        h.append("Content-Type: ${if (f.name.endsWith(".json")) "application/json" else "application/octet-stream"}\r\nAccept-Ranges: bytes\r\nContent-Length: $len\r\n")
+        if (range != null) h.append("Content-Range: bytes $start-$end/$size\r\n")
+        h.append("Connection: close\r\n\r\n")
+        out.write(h.toString().toByteArray())
+        if (method == "HEAD") { out.flush(); return }
+        java.io.RandomAccessFile(f, "r").use { r ->
+            r.seek(start)
+            val buf = ByteArray(262_144); var left = len
+            while (left > 0) { val n = r.read(buf, 0, minOf(buf.size.toLong(), left).toInt()); if (n <= 0) break; out.write(buf, 0, n); left -= n }
+        }
         out.flush()
     }
 

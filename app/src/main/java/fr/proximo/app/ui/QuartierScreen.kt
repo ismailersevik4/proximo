@@ -271,8 +271,12 @@ private fun MapTab() {
         }
         item { Button(onClick = { if (!Locations.allowed(ctx)) askLocation.launch(android.Manifest.permission.ACCESS_FINE_LOCATION) else create = true }, modifier = Modifier.fillMaxWidth()) { Text("📍  Signaler un endroit ici", fontWeight = FontWeight.Bold) } }
         if (located.isNotEmpty()) item {
-            OutlinedButton(onClick = { if (!openInOrganicMaps(ctx, located.map { it.first })) svc?.messenger?.event("Organic Maps n'est pas installé sur ce téléphone. Installe-le et télécharge la carte de ta région tant qu'il y a Internet.") }, modifier = Modifier.fillMaxWidth()) { Text("🗺️  Voir ces points sur Organic Maps") }
-            Text("Organic Maps est une appli de cartes gratuite qui marche sans Internet : rues, chemins et guidage jusqu'au point.", color = Px.Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+            val none = "Ni Organic Maps ni CoMaps n'est installé sur ce téléphone. Installe l'une des deux et télécharge la carte de ta région."
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { if (!openInOrganicMaps(ctx, located.map { it.first })) svc?.messenger?.event(none) }, modifier = Modifier.weight(1f)) { Text("🗺️ Organic Maps", maxLines = 1) }
+                OutlinedButton(onClick = { if (!openInOrganicMaps(ctx, located.map { it.first }, preferCoMaps = true)) svc?.messenger?.event(none) }, modifier = Modifier.weight(1f)) { Text("🗺️ CoMaps", maxLines = 1) }
+            }
+            Text("Voir ces points sur une vraie carte, sans Internet : rues, chemins et guidage. Les cartes de CoMaps peuvent se récupérer sur un serveur de quartier.", color = Px.Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
         }
         if (located.isEmpty()) item { Text("Aucun point pour l'instant. Tu es devant un point d'eau, un endroit où se soigner, un abri, un danger ? Signale-le : il apparaît chez tous les téléphones du quartier, avec la distance et la direction pour y aller.", color = Px.Muted, fontSize = 13.sp, modifier = Modifier.padding(8.dp)) }
         items(located, key = { it.first.id + it.first.author }) { (p, dist, bearing) ->
@@ -304,18 +308,22 @@ private fun MapTab() {
 }
 
 /**
- * Ouvre les points sur la vraie carte d'Organic Maps (rues et guidage hors ligne), par son lien « om://map » :
+ * Ouvre les points sur la vraie carte d'Organic Maps ou de CoMaps (rues et guidage hors ligne), par leur lien « map » :
  * un groupe « ll » (position) + « n » (nom) par point. Rend faux si l'appli n'est pas installée.
  * Les 150 premiers points seulement (les plus proches) : le lien doit rester d'une taille raisonnable.
  */
 /** Couleur du rond dans Organic Maps (il n'en propose que huit), une par type de point. */
 private fun omStyle(c: String) = "placemark-" + when (c) { "eau" -> "blue"; "nourriture" -> "orange"; "soins" -> "green"; "abri" -> "purple"; "courant" -> "yellow"; "rdv" -> "pink"; "danger" -> "red"; else -> "brown" }
 
-private fun openInOrganicMaps(ctx: android.content.Context, points: List<LPoi>): Boolean {
+private fun openInOrganicMaps(ctx: android.content.Context, points: List<LPoi>, preferCoMaps: Boolean = false): Boolean {
     if (points.isEmpty()) return false
-    val sb = StringBuilder("om://map?v=1&appname=Proximo")
+    val sb = StringBuilder("map?v=1&appname=Proximo")
     for (p in points.take(150)) sb.append("&ll=").append("%.5f,%.5f".format(Locale.US, p.lat, p.lon)).append("&n=").append(Uri.encode("${poiEmoji(p.cat)} ${poiLabel(p.cat)} : ${p.name}".take(64))).append("&s=").append(omStyle(p.cat))
-    return try { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(sb.toString())).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true } catch (e: Exception) { false }
+    // « om:// » ouvre Organic Maps, « cm:// » ouvre CoMaps (même lien, autre nom). On essaie d'abord l'appli demandée, puis l'autre.
+    for (scheme in if (preferCoMaps) listOf("cm", "om") else listOf("om", "cm")) {
+        try { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$scheme://$sb")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); return true } catch (_: Exception) {}
+    }
+    return false
 }
 
 /** Le plan : moi au centre, nord en haut, deux cercles de distance, un rond de couleur par point. */
