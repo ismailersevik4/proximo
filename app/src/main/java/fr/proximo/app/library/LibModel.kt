@@ -8,16 +8,19 @@ import org.json.JSONObject
 
 /** Catégories de la Bibliothèque (code court -> libellé). */
 object LibCat {
-    val ALL = listOf("film" to "Films", "serie" to "Séries", "musique" to "Musique", "revue" to "Revues", "livre" to "Livres", "cours" to "Cours", "autre" to "Autres")
+    val ALL = listOf("film" to "Films", "serie" to "Séries", "musique" to "Musique", "revue" to "Revues", "livre" to "Livres", "cours" to "Cours", "appli" to "Applis", "autre" to "Autres")
     /** Sous-titres d'un film ou d'un épisode : rangés sous la vidéo, pas dans la liste principale. */
     const val SUB = "soustitre"
+    /** Type d'une appli Android à installer (fichier .apk). */
+    const val APK_MIME = "application/vnd.android.package-archive"
     fun label(c: String): String = if (c == SUB) "Sous-titres" else ALL.firstOrNull { it.first == c }?.second ?: "Autres"
     fun emoji(c: String): String = when (c) {
-        SUB -> "💬" "film" -> "🎬"; "serie" -> "📺"; "musique" -> "🎵"; "revue" -> "📰"; "livre" -> "📚"; "cours" -> "🎓"; else -> "📁" }
+        SUB -> "💬" "film" -> "🎬"; "serie" -> "📺"; "musique" -> "🎵"; "revue" -> "📰"; "livre" -> "📚"; "cours" -> "🎓"; "appli" -> "📱"; else -> "📁" }
     /** Catégorie devinée d'après le type du fichier (modifiable avant de partager). */
     fun guess(mime: String?, name: String): String {
         val m = mime ?: ""; val n = name.lowercase()
         return when {
+            m == APK_MIME || n.endsWith(".apk") -> "appli"
             m.startsWith("video/") -> "film"
             m.startsWith("audio/") -> "musique"
             m == "application/pdf" || n.endsWith(".pdf") || n.endsWith(".cbz") || n.endsWith(".cbr") -> "revue"
@@ -65,6 +68,8 @@ data class LibItem(
     val isAudio get() = mime.startsWith("audio/")
     /** Assez petit pour passer aussi en Bluetooth (sinon : Wi-Fi direct seulement). */
     val bleOk get() = size <= Library.BLE_MAX_BYTES
+    /** Une appli Android à installer (Organic Maps…). */
+    val isApk get() = mime == LibCat.APK_MIME || fileName.lowercase().endsWith(".apk")
     val ext: String get() = fileName.substringAfterLast('.', "").lowercase().filter { it.isLetterOrDigit() }.take(6).ifBlank { "bin" }
 }
 

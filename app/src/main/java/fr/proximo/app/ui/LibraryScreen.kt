@@ -340,14 +340,34 @@ fun LibraryDetail(cid: String, onBack: () -> Unit, onPlay: (String) -> Unit) {
             Spacer(Modifier.height(14.dp))
             val playable = it.isVideo || it.isAudio
             val onPhone = l?.complete == true || l?.own == true
+            var apkConfirm by remember { mutableStateOf(false) }
             fun openExternal() {
+                // Une appli à installer : on demande d'abord confirmation (n'importe qui peut partager un fichier .apk).
+                if (it.isApk) { apkConfirm = true; return }
                 val uri = lib?.shareUri(cid) ?: return
                 openSafely(ctx, Intent(Intent.ACTION_VIEW).setDataAndType(uri, it.mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
             }
+            fun installApk() {
+                val uri = lib?.shareUri(cid) ?: return
+                // Android 8 et plus : Proximo doit être autorisé à installer des applis (le même réglage que pour ses mises à jour).
+                if (android.os.Build.VERSION.SDK_INT >= 26 && !ctx.packageManager.canRequestPackageInstalls()) {
+                    svc?.messenger?.event("Autorise Proximo à installer des applis, puis reviens appuyer sur « Installer »")
+                    openSafely(ctx, Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${ctx.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    return
+                }
+                openSafely(ctx, Intent(Intent.ACTION_VIEW).setDataAndType(uri, LibCat.APK_MIME).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+            if (apkConfirm) AlertDialog(
+                onDismissRequest = { apkConfirm = false }, containerColor = Px.Card,
+                title = { Text("Installer cette appli ?", color = Color.White) },
+                text = { Text("« ${it.title} » est une appli Android partagée par ${if (mine) "toi" else it.authorName}. Une appli peut lire tes données ou abîmer ton téléphone : installe-la seulement si tu fais confiance à la personne qui la partage. Android te demandera ensuite de confirmer.", color = Px.Muted) },
+                confirmButton = { TextButton(onClick = { apkConfirm = false; installApk() }) { Text("Installer", fontWeight = FontWeight.Bold) } },
+                dismissButton = { TextButton(onClick = { apkConfirm = false }) { Text("Annuler", color = Px.Muted) } },
+            )
             when {
                 onPhone -> {
                     if (playable) BigButton(if (it.isVideo) "▶  Regarder" else "▶  Écouter") { onPlay(cid) }
-                    else BigButton("Ouvrir") { openExternal() }
+                    else BigButton(if (it.isApk) "Installer l'appli" else "Ouvrir") { openExternal() }
                     if (playable) OutlinedButton(onClick = { openExternal() }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Ouvrir avec une autre appli") }
                 }
                 p != null -> {
