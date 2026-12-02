@@ -270,6 +270,10 @@ private fun MapTab() {
             }
         }
         item { Button(onClick = { if (!Locations.allowed(ctx)) askLocation.launch(android.Manifest.permission.ACCESS_FINE_LOCATION) else create = true }, modifier = Modifier.fillMaxWidth()) { Text("📍  Signaler un endroit ici", fontWeight = FontWeight.Bold) } }
+        if (located.isNotEmpty()) item {
+            OutlinedButton(onClick = { if (!openInOrganicMaps(ctx, located.map { it.first })) svc?.messenger?.event("Organic Maps n'est pas installé sur ce téléphone. Installe-le et télécharge la carte de ta région tant qu'il y a Internet.") }, modifier = Modifier.fillMaxWidth()) { Text("🗺️  Voir ces points sur Organic Maps") }
+            Text("Organic Maps est une appli de cartes gratuite qui marche sans Internet : rues, chemins et guidage jusqu'au point.", color = Px.Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+        }
         if (located.isEmpty()) item { Text("Aucun point pour l'instant. Tu es devant un point d'eau, un endroit où se soigner, un abri, un danger ? Signale-le : il apparaît chez tous les téléphones du quartier, avec la distance et la direction pour y aller.", color = Px.Muted, fontSize = 13.sp, modifier = Modifier.padding(8.dp)) }
         items(located, key = { it.first.id + it.first.author }) { (p, dist, bearing) ->
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Px.Card).clickable { open = p }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -297,6 +301,18 @@ private fun MapTab() {
             confirmButton = { TextButton(onClick = { open = null }) { Text("Fermer", color = Px.Muted) } })
     }
     if (create) PoiDialog(lib) { create = false }
+}
+
+/**
+ * Ouvre les points sur la vraie carte d'Organic Maps (rues et guidage hors ligne), par son lien « om://map » :
+ * un groupe « ll » (position) + « n » (nom) par point. Rend faux si l'appli n'est pas installée.
+ * Les 150 premiers points seulement (les plus proches) : le lien doit rester d'une taille raisonnable.
+ */
+private fun openInOrganicMaps(ctx: android.content.Context, points: List<LPoi>): Boolean {
+    if (points.isEmpty()) return false
+    val sb = StringBuilder("om://map?v=1&appname=Proximo")
+    for (p in points.take(150)) sb.append("&ll=").append("%.5f,%.5f".format(Locale.US, p.lat, p.lon)).append("&n=").append(Uri.encode("${poiLabel(p.cat)} : ${p.name}".take(60)))
+    return try { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(sb.toString())).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true } catch (e: Exception) { false }
 }
 
 /** Le plan : moi au centre, nord en haut, deux cercles de distance, un rond de couleur par point. */
