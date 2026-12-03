@@ -129,15 +129,15 @@ class QuarterServer(private val ctx: Context, private val lib: Library) {
                 override fun onFailed(reason: Int) {
                     reservation = null
                     state.value = state.value.copy(hotspot = null, hotspotError = when (reason) {
-                        ERROR_TETHERING_DISALLOWED -> "Ce téléphone interdit le partage de connexion"
-                        ERROR_INCOMPATIBLE_MODE -> "Impossible en même temps qu'un autre point d'accès : coupe le partage de connexion"
-                        ERROR_NO_CHANNEL -> "Pas de canal Wi-Fi libre"
-                        else -> "Le téléphone a refusé de créer le Wi-Fi"
+                        ERROR_TETHERING_DISALLOWED -> "Ce téléphone ou son forfait interdit le partage de connexion"
+                        ERROR_INCOMPATIBLE_MODE -> "Un point d'accès est déjà allumé sur ce téléphone : il suffit, garde-le"
+                        ERROR_NO_CHANNEL -> "Aucun canal Wi-Fi n'est libre pour l'instant : réessaie dans un moment"
+                        else -> "Le plus souvent, c'est parce que le Wi-Fi du téléphone est déjà occupé (connecté à une box, ou pris par le Wi-Fi direct de Proximo)"
                     })
                 }
             }, Handler(Looper.getMainLooper()))
-        } catch (e: SecurityException) { state.value = state.value.copy(hotspotError = "Autorisation manquante (position ou appareils à proximité) : active la localisation et réessaie") }
-        catch (e: Exception) { state.value = state.value.copy(hotspotError = "Impossible de créer le Wi-Fi : ${e.message}") }
+        } catch (e: SecurityException) { state.value = state.value.copy(hotspotError = "Il manque une autorisation : active la localisation du téléphone, puis réessaie") }
+        catch (e: Exception) { state.value = state.value.copy(hotspotError = "Détail technique : ${e.message}") }
     }
     fun stopHotspot() {
         try { reservation?.close() } catch (_: Exception) {}

@@ -76,8 +76,18 @@ fun ServerScreen(onBack: () -> Unit) {
                         if (hs == null) {
                             Text("Ce téléphone peut créer son propre Wi-Fi. Android choisit le nom et le mot de passe.", color = Px.Muted, fontSize = 13.sp)
                             TextButton(onClick = { svc?.server?.startHotspot() }) { Text("Créer le Wi-Fi du quartier") }
-                            st.hotspotError?.let { Text(it, color = Px.Danger, fontSize = 12.sp) }
-                            Text("Autre solution : allume le « Point d'accès » dans les réglages Android, ou mets ce téléphone sur le même Wi-Fi que les autres (box, Raspberry).", color = Px.Muted, fontSize = 12.sp)
+                            if (st.hotspotError == null) Text("Pas obligatoire : si ce téléphone est déjà sur un Wi-Fi (box, Raspberry), le serveur marche pour tous ceux qui sont sur ce Wi-Fi.", color = Px.Muted, fontSize = 12.sp)
+                            st.hotspotError?.let { err ->
+                                // Ce n'est pas une panne : beaucoup de téléphones ne créent pas de Wi-Fi quand le leur est déjà pris.
+                                Column(Modifier.fillMaxWidth().background(Px.Card2, RoundedCornerShape(12.dp)).padding(12.dp)) {
+                                    Text("Android n'a pas voulu créer ce Wi-Fi", color = Px.Warn, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                    Text("Ce n'est pas une panne. $err.", color = Px.Muted, fontSize = 12.sp)
+                                    if (st.addresses.isNotEmpty()) Text("✓ Ton serveur marche quand même : ceux qui sont sur le même Wi-Fi que toi utilisent l'adresse de la partie 2.", color = Px.Ok, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
+                                    Text("Sans box ni autre Wi-Fi :", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+                                    Text("1. Ouvre les réglages Android → « Point d'accès » (ou « Partage de connexion ») et allume-le.\n2. Les autres se connectent à ce Wi-Fi.\n3. Reviens ici : la partie 2 affiche l'adresse à leur donner.", color = Color.White, fontSize = 13.sp)
+                                    TextButton(onClick = { openSafely(ctx, android.content.Intent(android.provider.Settings.ACTION_WIRELESS_SETTINGS).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }) { Text("Ouvrir les réglages réseau") }
+                                }
+                            }
                         } else {
                             Text("Wi-Fi : ${hs.first}", color = Color.White, fontWeight = FontWeight.Bold)
                             Text("Mot de passe : ${hs.second}", color = Color.White)
