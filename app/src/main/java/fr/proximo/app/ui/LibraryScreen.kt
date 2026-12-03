@@ -409,7 +409,7 @@ fun LibraryDetail(cid: String, onBack: () -> Unit, onPlay: (String) -> Unit) {
         if (confirmDelete && l != null) AlertDialog(
             onDismissRequest = { confirmDelete = false }, containerColor = Px.Card,
             title = { Text(if (l.own) "Ne plus partager ?" else "Supprimer ?", color = Color.White) },
-            text = { Text(if (l.own) "Ton fichier n'est pas effacé de ton téléphone. Il disparaît de la Bibliothèque pour ceux qui ne l'ont pas encore ; ceux qui l'ont déjà récupéré le gardent." else "Le fichier reçu est effacé de ton téléphone. Tu pourras le récupérer de nouveau chez un voisin.", color = Px.Muted) },
+            text = { Text(if (l.own) "Ton fichier n'est pas effacé de ton téléphone. Il disparaît de la Bibliothèque pour ceux qui ne l'ont pas encore ; ceux qui l'ont déjà récupéré le gardent et peuvent continuer à le partager, sous leur nom. Comme sur Internet : ce qui a été donné ne se reprend pas." else "Le fichier reçu est effacé de ton téléphone. Tu pourras le récupérer de nouveau chez un voisin.", color = Px.Muted) },
             confirmButton = { TextButton(onClick = { confirmDelete = false; scope.launch(Dispatchers.IO) { lib?.remove(cid) } }) { Text(if (l.own) "Ne plus partager" else "Supprimer", color = Px.Danger) } },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Annuler", color = Px.Muted) } },
         )

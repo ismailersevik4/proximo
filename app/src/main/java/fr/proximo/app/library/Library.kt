@@ -398,11 +398,13 @@ class Library(private val ctx: Context, private val core: MeshCore) {
         // Mon propre fichier : sa fiche part avec lui, et un retrait signé le fait disparaître aussi chez les autres
         // (sinon il resterait affiché partout, « pas à portée », sans que personne puisse le récupérer).
         val mine = itemsOf(cid).filter { it.author == me.id }
-        if (l?.own == true && mine.any { it.scope != LibScope.PRIVATE }) {
+        // « had » : le fichier était à moi, ou je l'avais en entier et je le partageais à mon tour.
+        val had = l?.own == true || l?.complete == true
+        if (had && mine.any { it.scope != LibScope.PRIVATE }) {
             val del = LibRecords.make("del", JSONObject().put("a", me.id).put("cid", cid).put("t", maxOf(System.currentTimeMillis(), mine.maxOf { it.time } + 1)), me.sigPriv, me.sigPub)
             if (db.saveRecord(del)) spread(listOf(del), except = null)
         }
-        if (l?.own == true || mine.all { it.scope == LibScope.PRIVATE }) mine.forEach { db.removeRecord(it.recordId); itemCache.remove(it.recordId) }
+        if (had || mine.all { it.scope == LibScope.PRIVATE }) mine.forEach { db.removeRecord(it.recordId); itemCache.remove(it.recordId) }
         // Je n'ai plus le fichier : les fiches que leur auteur avait retirées (gardées tant que je l'avais) partent aussi.
         dropRetracted(cid)
         progress.value = progress.value - cid
@@ -717,7 +719,7 @@ class Library(private val ctx: Context, private val core: MeshCore) {
      * (« partagé par toi, pas à portée »). Ses fiches sont retirées ici et chez les autres.
      */
     private fun retractOrphans() {
-        val orphans = allItems().filter { it.author == me.id && db.local(it.cid)?.own != true }
+        val orphans = allItems().filter { it.author == me.id && db.local(it.cid)?.let { l -> l.own || l.complete } != true }
         for ((cid, l) in orphans.groupBy { it.cid }) {
             if (l.any { it.scope != LibScope.PRIVATE }) {
                 val del = LibRecords.make("del", JSONObject().put("a", me.id).put("cid", cid).put("t", maxOf(System.currentTimeMillis(), l.maxOf { it.time } + 1)), me.sigPriv, me.sigPub)
@@ -734,7 +736,19 @@ class Library(private val ctx: Context, private val core: MeshCore) {
      */
     private fun retract(del: LibRecord) {
         val cid = del.subject
-        if (db.local(cid)?.let { it.complete || it.own } == true) return
+        if (db.local(cid)?.let { it.complete || it.own } == true) {
+            // Comme sur Internet : j'ai déjà le fichier en entier, je le garde et je peux continuer à le donner.
+            // La fiche de l'auteur s'en va (il l'a retirée) ; à sa place, une fiche à mon nom : c'est moi qui le partage désormais.
+            val gone = itemsOf(cid).filter { it.author == del.author && it.time <= del.time }
+            if (gone.isEmpty()) return
+            if (itemsOf(cid).none { it.author == me.id }) try {
+                val d = LibRecords.data(db.record(gone.first().recordId) ?: return).put("a", me.id).put("an", me.name).put("t", System.currentTimeMillis()).put("sc", LibScope.ALL)
+                val rec = LibRecords.make("item", d, me.sigPriv, me.sigPub)
+                if (LibRecords.verify(rec.json, System.currentTimeMillis()) != null && db.saveRecord(rec)) spread(listOf(rec), except = null)
+            } catch (e: Exception) { Log.w(tag, "reprise du partage", e); return }
+            if (itemsOf(cid).any { it.author == me.id }) gone.forEach { db.removeRecord(it.recordId); itemCache.remove(it.recordId) }
+            return
+        }
         dropRetracted(cid)
         if (itemsOf(cid).isEmpty() && db.local(cid) != null) remove(cid)
     }
