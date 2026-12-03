@@ -49,7 +49,9 @@ fun SosDialog(onDismiss: () -> Unit) {
             Text(if (Locations.allowed(ctx)) "Tous les téléphones à portée, puis ceux d'après, recevront une alerte avec ta position. Une sirène sonne chez eux pendant 15 secondes, même en silencieux."
                 else "Tous les téléphones à portée, puis ceux d'après, recevront une alerte avec une sirène de 15 secondes. Ta position ne sera pas jointe : elle n'est pas autorisée dans les réglages Android de Proximo.", color = Px.Muted)
             Spacer(Modifier.height(10.dp)); OutlinedTextField(sosText, { sosText = it.take(200) }, singleLine = true, modifier = Modifier.fillMaxWidth()) } },
-        confirmButton = { TextButton(onClick = { onDismiss(); scope.launch { val l = Locations.current(ctx, maxWaitMs = 3000); svc?.messenger?.sendSos(sosText, l?.latitude, l?.longitude) } }) { Text("ENVOYER LE SOS", color = Px.Danger, fontWeight = FontWeight.Bold) } },
+        confirmButton = { TextButton(onClick = { val text = sosText; val m = svc?.messenger; onDismiss()
+            // Sur un fil qui survit à la fermeture de la fenêtre : sinon la recherche de position est coupée net.
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch { val l = Locations.current(ctx.applicationContext, maxWaitMs = 3000); m?.sendSos(text, l?.latitude, l?.longitude) } }) { Text("ENVOYER LE SOS", color = Px.Danger, fontWeight = FontWeight.Bold) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Annuler", color = Px.Muted) } },
     )
 }

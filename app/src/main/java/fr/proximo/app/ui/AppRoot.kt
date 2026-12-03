@@ -107,7 +107,7 @@ fun AppRoot(activity: MainActivity) {
     // Service toujours absent 5 s après l'ouverture (ou arrêté à la main) : on le dit, au lieu de laisser des boutons sans effet.
     val svcMissing by produceState(false, svc) { value = false; if (svc == null) { kotlinx.coroutines.delay(5000); value = true } }
 
-    val showBar = route in setOf("radar", "chats", "all", "library", "profile")
+    val showBar = route in setOf("radar", "chats", "quartier", "library", "profile")
     Scaffold(
         containerColor = Px.Bg,
         bottomBar = {
@@ -115,7 +115,7 @@ fun AppRoot(activity: MainActivity) {
                 val items = listOf(
                     Triple("radar", "Radar", Icons.Filled.Radar),
                     Triple("chats", "Discussions", Icons.Filled.Chat),
-                    Triple("all", "Tout le monde", Icons.Filled.Groups),
+                    Triple("quartier", "Quartier", Icons.Filled.Groups),
                     Triple("library", "Bibliothèque", Icons.Filled.LocalLibrary),
                     Triple("profile", "Profil", Icons.Filled.Person),
                 )
@@ -140,6 +140,7 @@ fun AppRoot(activity: MainActivity) {
             NavHost(nav, startDestination = "radar") {
                 composable("radar") { RadarScreen(onOpenChat = { nav.navigate("chat/$it") }) }
                 composable("chats") { ChatsScreen(onOpen = { nav.navigate("chat/$it") }, onNewGroup = { nav.navigate("newgroup") }, onAdd = { nav.navigate("contacts") }) }
+                composable("quartier") { QuartierScreen(onOpenChat = { nav.navigate("chat/$it") }, onOpenPage = { nav.navigate("page/$it") }, onOpenPost = { nav.navigate("post/$it") }, onEditMyPage = { nav.navigate("mypage") }, onModeration = { nav.navigate("moderation") }) }
                 composable("all") { ChatScreen(Db.ALL, onBack = null, onOpenContacts = { nav.navigate("contacts") }) }
                 composable("profile") { ProfileScreen(onContacts = { nav.navigate("contacts") }, onSettings = { nav.navigate("settings") }, onServer = { nav.navigate("server") }, onGames = { nav.navigate("games") }) }
                 composable("chat/{id}") { e -> ChatScreen(e.arguments?.getString("id") ?: Db.ALL, onBack = { nav.popBackStack() }, onOpenContacts = { nav.navigate("contacts") }, onGames = { nav.navigate("games/$it") }) }

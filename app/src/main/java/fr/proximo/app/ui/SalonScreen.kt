@@ -325,10 +325,12 @@ private fun BattleshipView(g: Game, games: Games, st: JSONObject, idx: Int, myTu
     val canShoot = myTurn && st.optString("ph") == "shot"
     Text("Mer adverse · ${hits[idx]} / ${Battleship.CELLS} cases touchées", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
     Text(if (canShoot) "Touche une case pour tirer" else if (Battleship.over(st)) "Les bateaux adverses sont montrés en gris" else "En attente…", color = if (canShoot) Px.Accent else Px.Muted, fontSize = 12.sp, modifier = Modifier.padding(bottom = 6.dp))
-    SeaGrid(mine, enemyFleet, if (st.optInt("tu") != idx || !canShoot) -1 else -1, canShoot, 1f) { play("s$it") }
+    // Le dernier tir est entouré : le mien sur la mer adverse quand c'est à l'autre de tirer, le sien sur ma flotte quand c'est à moi.
+    val lastShot = st.optInt("lastShot", -1); val myShotWasLast = st.optString("ph") == "shot" && Battleship.turn(st) != idx || Battleship.over(st) && idx in Battleship.winners(st)
+    SeaGrid(mine, enemyFleet, if (myShotWasLast) lastShot else -1, canShoot, 1f) { play("s$it") }
     Spacer(Modifier.height(14.dp))
     Text("Ta flotte · ${hits[1 - idx]} / ${Battleship.CELLS} cases touchées", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.padding(bottom = 6.dp))
-    SeaGrid(theirs, fleet, -1, false, 0.62f) {}
+    SeaGrid(theirs, fleet, if (!myShotWasLast) lastShot else -1, false, 0.62f) {}
 }
 
 // ===================== Petits chevaux =====================

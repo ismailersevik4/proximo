@@ -78,6 +78,10 @@ fun RadarScreen(onOpenChat: (String) -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Logo(34.dp); Spacer(Modifier.width(10.dp))
                 Text("Proximo", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+                // Le SOS dès le premier écran.
+                val sos = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+                if (sos.value) SosDialog { sos.value = false }
+                androidx.compose.material3.TextButton(onClick = { sos.value = true }) { Text("🆘 SOS", color = Px.Danger, fontWeight = FontWeight.Bold) }
             }
             Row(Modifier.background(Px.Card, RoundedCornerShape(999.dp)).padding(12.dp, 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(8.dp).background(if (peers.isEmpty()) Px.Muted else Px.Accent, CircleShape)); Spacer(Modifier.width(8.dp))

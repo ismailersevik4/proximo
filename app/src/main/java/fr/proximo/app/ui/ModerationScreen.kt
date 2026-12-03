@@ -122,7 +122,7 @@ fun ModerationScreen(onBack: () -> Unit, onOpen: (String) -> Unit, onOpenPage: (
                     }
                 }
                 1 -> {
-                    if (v.hidden.isEmpty()) Empty("Aucun fichier masqué.")
+                    if (v.hidden.isEmpty()) Empty("Aucun contenu masqué.")
                     v.hidden.forEach { (cid, it, why) ->
                         Card {
                             Text(it?.title ?: v.described[cid]?.first ?: "Contenu ${cid.take(8)}", color = Color.White, fontWeight = FontWeight.Bold)

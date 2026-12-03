@@ -206,7 +206,7 @@ private fun NewGameDialog(presetChat: String?, onDismiss: () -> Unit, onCreated:
                         }
                         if (withGroup) {
                             Text("Dans quel groupe ?", color = Px.Accent, fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
-                            if (groups.isEmpty()) Text("Crée d'abord un groupe (Contacts → Nouveau groupe).", color = Px.Warn, fontSize = 13.sp)
+                            if (groups.isEmpty()) Text("Crée d'abord un groupe (Discussions → bouton Nouveau groupe, en haut).", color = Px.Warn, fontSize = 13.sp)
                             groups.forEach { gr -> Text("👥 ${gr.name}", color = if (wordOk) Color.White else Px.Muted, fontSize = 15.sp, modifier = Modifier.fillMaxWidth().clickable(enabled = wordOk) { start(gr.id) }.padding(vertical = 9.dp)) }
                         }
                     }

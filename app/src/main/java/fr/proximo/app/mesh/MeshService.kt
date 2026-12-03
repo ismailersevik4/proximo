@@ -62,6 +62,7 @@ class MeshService : Service() {
         library = fr.proximo.app.library.Library(this, core)
         server = fr.proximo.app.library.QuarterServer(this, library)
         games = fr.proximo.app.game.Games(this, messenger)
+        Thread { games.resumeAll() }.start()
         core.handler = { f, from -> if (calls.handle(f, from) || updater.handle(f, from) || library.handle(f, from)) true else messenger.handle(f, from) }
         // Dès qu'une liaison de données est ouverte : échange des cartes (clés), offre de mise à jour et catalogue de la Bibliothèque.
         core.onLinkUp = { p -> messenger.onPeerAppeared(p); updater.onPeerAppeared(p); library.onPeerAppeared(p.id) }

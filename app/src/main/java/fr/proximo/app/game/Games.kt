@@ -467,7 +467,7 @@ class Games(private val ctx: Context, private val messenger: Messenger) {
                 db.save(g.copy(o = o, updated = System.currentTimeMillis()))
                 if (g.host == me.id) {
                     // À deux avec un contact : la partie démarre dès qu'il rejoint.
-                    if (!isGroup && e.max == 2 || (!isGroup && e.min <= 2)) start(id)
+                    if (!isGroup) start(id)
                     else messenger.notifyGame("${e.emoji} $senderName a rejoint", "${e.label} : ${hc.length()} joueur(s) inscrits", id)
                 }
             }
@@ -517,7 +517,9 @@ class Games(private val ctx: Context, private val messenger: Messenger) {
                 afterChange(id, notify = changed)
             }
             "quit" -> {
-                if (g == null || from !in g.players || g.status == "over") return
+                if (g == null || g.status == "over") return
+                // Dans le salon, la liste des joueurs n'est pas encore fixée : on regarde les inscrits.
+                if (g.status != "lobby" && from !in g.players) return
                 if (g.status == "lobby") {
                     if (g.host == from) db.delete(id)
                     else { val o = JSONObject(g.o.toString()); o.optJSONObject("hc")?.remove(from); db.save(g.copy(o = o, updated = System.currentTimeMillis())) }
@@ -622,6 +624,9 @@ class Games(private val ctx: Context, private val messenger: Messenger) {
             !e.ordered -> messenger.notifyGame("${e.emoji} ${e.label}", if (e === LoupGarou) (if (st.optString("ph") == "night") "La nuit tombe sur le village…" else "Le jour se lève : il est temps de voter") else if (Dessin.drawer(st) == idx) "À toi de dessiner !" else "Nouveau dessin à deviner", id)
         }
     }
+
+    /** Au démarrage : les réponses automatiques restées en plan (tir de bataille navale, lettre du pendu…) repartent. */
+    fun resumeAll() { try { games().filter { it.o.optInt("v") == 2 && it.status == "play" }.forEach { afterChange(it.id, notify = false) } } catch (e: Exception) { Log.w(tag, "reprise des parties", e) } }
 
     private fun sendV2(chat: String, m: JSONObject, text: String) = send(chat, m.put("v", 2), text)
 

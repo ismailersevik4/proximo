@@ -234,7 +234,7 @@ fun ChatScreen(chat: String, onBack: (() -> Unit)?, onOpenContacts: () -> Unit, 
                     Icon(Icons.Filled.Call, "Appeler", tint = if (can) Px.Accent else Px.Muted)
                 }
             }
-            if (isAll) TextButton(onClick = { sosDialog = true }) { Text("SOS", color = Px.Danger, fontWeight = FontWeight.Bold) }
+            if (isAll) TextButton(onClick = { sosDialog = true }) { Text("🆘 SOS", color = Px.Danger, fontWeight = FontWeight.Bold) }
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "Menu", tint = Color.White) }
                 DropdownMenu(menu, { menu = false }) {
@@ -472,7 +472,8 @@ private fun Bubble(m: Message, showName: Boolean, contactName: (String) -> Strin
     Box(Modifier.fillMaxWidth().padding(vertical = 3.dp), contentAlignment = if (m.mine) Alignment.CenterEnd else Alignment.CenterStart) {
         DropdownMenu(menu, { menu = false }) {
             // Réactions rapides, puis répondre en citant le message.
-            Row(Modifier.padding(horizontal = 8.dp)) { for (e in REACTIONS) Text(e, fontSize = 24.sp, modifier = Modifier.clickable { menu = false; onReact(e) }.padding(8.dp)) }
+            // Pas de 👍 sur un sondage : une réaction remplacerait le vote.
+            if (m.kind != Message.POLL) Row(Modifier.padding(horizontal = 8.dp)) { for (e in REACTIONS) Text(e, fontSize = 24.sp, modifier = Modifier.clickable { menu = false; onReact(e) }.padding(8.dp)) }
             DropdownMenuItem(text = { Text("Répondre") }, onClick = { menu = false; onReply() })
             DropdownMenuItem(text = { Text("Détails") }, onClick = { menu = false; details = true })
             if (m.kind == Message.TEXT) DropdownMenuItem(text = { Text("Copier le texte") }, onClick = {
@@ -507,7 +508,7 @@ private fun Bubble(m: Message, showName: Boolean, contactName: (String) -> Strin
                     val parts = m.body.split(",")
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.combinedClickable(onLongClick = { menu = true }) {
                         if (parts.size == 2) openSafely(ctx, Intent(Intent.ACTION_VIEW, Uri.parse("geo:${parts[0]},${parts[1]}?q=${parts[0]},${parts[1]}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                    }) { Icon(Icons.Filled.Place, null, tint = Px.Accent); Spacer(Modifier.width(6.dp)); Text("Position partagée\nOuvrir dans Maps", color = Color.White, fontSize = 14.sp) }
+                    }) { Icon(Icons.Filled.Place, null, tint = Px.Accent); Spacer(Modifier.width(6.dp)); Text("Position partagée\nOuvrir dans une appli de cartes", color = Color.White, fontSize = 14.sp) }
                     val la = parts.getOrNull(0)?.toDoubleOrNull(); val lo = parts.getOrNull(1)?.toDoubleOrNull()
                     if (!m.mine && parts.size == 2 && la != null && lo != null && okPos(la, lo)) PositionInfo(la, lo)
                 }

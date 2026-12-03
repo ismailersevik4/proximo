@@ -274,6 +274,11 @@ class Library(private val ctx: Context, private val core: MeshCore) {
         val old = itemsOf(cid).firstOrNull { it.author == me.id } ?: return
         if (old.scope == sc) return
         val d = LibRecords.data(db.record(old.recordId) ?: return).put("sc", sc).put("t", System.currentTimeMillis())
+        // Le fichier quitte « Tout le monde » : un retrait signé efface l'ancienne fiche publique chez les voisins
+        // (sinon ils la gardent, la renvoient, et le fichier redevient public).
+        val now = maxOf(System.currentTimeMillis(), old.time + 1)
+        if (old.scope == LibScope.ALL) { val del = LibRecords.make("del", JSONObject().put("a", me.id).put("cid", cid).put("t", now), me.sigPriv, me.sigPub); if (db.saveRecord(del)) spread(listOf(del), except = null) }
+        d.put("t", now + 1)
         val rec = LibRecords.make("item", d, me.sigPriv, me.sigPub)
         db.removeRecord(old.recordId); itemCache.remove(old.recordId)
         db.saveRecord(rec)
@@ -675,6 +680,7 @@ class Library(private val ctx: Context, private val core: MeshCore) {
         }
     }
 
+    private val QUARTIER_KINDS = setOf("ad", "poi", "skill")
     /** Un auteur a retiré son fichier : sa fiche disparaît ici, et la copie reçue aussi si plus personne ne le propose. */
     private fun retract(del: LibRecord) {
         val cid = del.subject
@@ -682,7 +688,7 @@ class Library(private val ctx: Context, private val core: MeshCore) {
         if (itemsOf(cid).isEmpty() && db.local(cid)?.own == false) remove(cid)
     }
     /** Ce téléphone partage-t-il lui-même un fichier de ce nom ? (pour l'appli CoMaps mise par le serveur) */
-    fun sharesOwnFile(fileName: String): Boolean = allItems().any { it.author == me.id && it.fileName == fileName && db.local(it.cid)?.own == true }
+    fun sharesOwnFile(fileName: String): Boolean = fileName.isNotBlank() && db.locals().any { it.own && Uri.decode(it.uri ?: "").endsWith("/$fileName") }
 
     private fun onRecords(peerId: String, bin: ByteArray) {
         val arr = try { JSONArray(String(bin)) } catch (e: Exception) { return }
@@ -694,6 +700,8 @@ class Library(private val ctx: Context, private val core: MeshCore) {
             if (db.hasRecord(r.id)) continue
             // Une fiche « Mes contacts » ne vient que de son auteur, en direct.
             if (r.kind == "item" && r.scope == LibScope.CONTACTS && r.author != peerId) continue
+            // Auteur bloqué par la modération : ses annonces, points et fiches ne sont ni gardés ni relayés.
+            if (r.kind in QUARTIER_KINDS && mod().isBanned(r.author)) continue
             // Fichier retiré par son auteur : sa fiche d'avant le retrait n'est plus acceptée.
             if (r.kind == "item" && db.versions("del", r.subject, r.author).any { it.second >= r.time }) continue
             if (saveVersioned(r)) {

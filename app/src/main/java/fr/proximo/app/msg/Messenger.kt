@@ -173,12 +173,19 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
 
     // ---------- sirène SOS ----------
     @Volatile private var sirenUntil = 0L
+    private val sirenRunning = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val sirenTimes = java.util.concurrent.CopyOnWriteArrayList<Long>()
     private val lastSiren = java.util.concurrent.ConcurrentHashMap<String, Long>()
     /** Sirène d'un SOS : 15 secondes sur le volume des alarmes (elle sonne même en mode silencieux). Une par personne toutes les 2 minutes. */
     private fun siren(from: String) {
         val now = System.currentTimeMillis()
-        if (settings.relayMode || now < sirenUntil || now - (lastSiren[from] ?: 0L) < 120_000) return
-        lastSiren[from] = now; sirenUntil = now + 15_000
+        if (settings.relayMode || now - (lastSiren[from] ?: 0L) < 120_000) return
+        // Une seule sirène à la fois (deux en même temps se rendraient un mauvais volume), et 3 au plus en 10 minutes.
+        sirenTimes.removeAll { now - it > 600_000 }
+        if (sirenTimes.size >= 3 || !sirenRunning.compareAndSet(false, true)) return
+        sirenTimes.add(now); if (lastSiren.size > 500) lastSiren.clear()
+        // Proximo déjà ouvert sous les yeux : 4 secondes suffisent, l'alerte est à l'écran.
+        lastSiren[from] = now; sirenUntil = now + if (fr.proximo.app.MainActivity.isForeground) 4_000 else 15_000
         Thread {
             val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
             val old = try { am.getStreamVolume(AudioManager.STREAM_ALARM) } catch (e: Exception) { -1 }
@@ -191,6 +198,7 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
             } catch (e: Exception) { Log.w(tag, "sirène", e) } finally {
                 try { tg?.release() } catch (_: Exception) {}
                 if (old >= 0) try { am.setStreamVolume(AudioManager.STREAM_ALARM, old, 0) } catch (_: Exception) {}
+                sirenRunning.set(false)
             }
         }.start()
     }
@@ -387,8 +395,16 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
         val prefix = unhide(body) ?: return
         val emoji = body.substringBefore(' ').take(8)
         if (emoji.isBlank()) return
-        val target = db.messageByPrefix(chat, prefix) ?: return
+        val target = db.messageByPrefix(chat, prefix)
+        if (target == null) {
+            // Le message visé n'est pas encore arrivé (les plus récents voyagent en premier) : la réaction ou le vote attend.
+            val key = "rx:$chat:$prefix"; val o = Db.jsonObj(db.kv(key) ?: "")
+            if (o.length() < 200) db.kv(key, o.put(from, emoji).toString())
+            return
+        }
         db.setReaction(chat, target.mid, from, emoji)
+        // Un vote de sondage reste discret : pas de notification avec le nom et le choix.
+        if (target.kind == Message.POLL && emoji in POLL_KEYS) return
         if (target.mine && !isShowing(chat)) notify(senderName, "$emoji à ton message : ${cut(previewOf(target), 40)}", chat, false, silent = true)
     }
 
@@ -801,7 +817,7 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
             val o = Db.jsonObj(inn.json.optString("b"))
             notify("🆘 SOS de $name", o.optString("t", "Besoin d'aide !"), Db.ALL, true)
             // Un SOS tout frais déclenche la sirène ; un vieux SOS arrivé en retard se contente du bip.
-            if (System.currentTimeMillis() - inn.json.optLong("t", System.currentTimeMillis()) < 15 * 60_000L) siren(from)
+            if (kotlin.math.abs(System.currentTimeMillis() - inn.json.optLong("t", System.currentTimeMillis())) < 15 * 60_000L) siren(from)
         } else store(f, Db.ALL, from, name, inn, kind)
     }
 
@@ -835,6 +851,8 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
         // Une heure d'envoi « dans le futur » (horloge de l'expéditeur en avance) est ramenée à maintenant.
         val sentAt = inn.json.optLong("t", now).coerceAtMost(now)
         db.saveMessage(Message(mid, chat, from, false, kind, body, file, sentAt, Message.DELIVERED, isOpen, route, senderName, now))
+        // Réactions et votes arrivés avant ce message : ils s'y accrochent maintenant.
+        try { val key = "rx:$chat:${mid.take(8)}"; db.kv(key)?.takeIf { it.length > 2 }?.let { w -> val o = Db.jsonObj(w); o.keys().forEach { s -> db.setReaction(chat, mid, s, o.optString(s)) }; db.kv(key, "") } } catch (_: Exception) {}
         val late = now - sentAt > 3600_000L
         db.touchContact(from)
         // Discussion privée sous mes yeux : le message est lu tout de suite, l'expéditeur le saura.

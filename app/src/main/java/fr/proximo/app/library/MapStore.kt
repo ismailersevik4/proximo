@@ -60,7 +60,8 @@ class MapStore(private val ctx: Context) {
         val out = ArrayList<MapRegion>()
         fun read(o: JSONObject) { val g = o.optJSONArray("g"); if (g != null) for (i in 0 until g.length()) read(g.getJSONObject(i)) else if (o.has("id")) out.add(MapRegion(o.getString("id"), o.optLong("s"))) }
         read(JSONObject(raw))
-        return raw to out
+        // La liste officielle contient quelques noms en double (Crimea, Jerusalem…) : un seul de chaque.
+        return raw to out.distinctBy { it.id }
     }
     fun regions(s: MapSeries): List<MapRegion> = countries(server(s.latest), s).second.filter { it.id !in ALWAYS }.sortedBy { it.id }
 
@@ -191,6 +192,7 @@ class MapStore(private val ctx: Context) {
                 appDir.mkdirs()
                 val f = File(appDir, name)
                 if (f.length() != size) fetch(url, f, MapRegion("Appli CoMaps", size)) { n -> progress.value = MapProgress(true, n, size, "Appli CoMaps") }
+                if (!isActive) { progress.value = MapProgress(false, message = "Arrêté : relance pour reprendre"); return@launch }
                 // La série de cartes est écrite dans l'appli elle-même (assets/countries.txt) : c'est elle qui fait foi.
                 val series = try { java.util.zip.ZipFile(f).use { z -> z.getEntry("assets/countries.txt")?.let { e -> z.getInputStream(e).use { inp -> val b = ByteArray(4000); val n = inp.read(b); if (n > 0) String(b, 0, n) else "" } } }
                     ?.let { Regex("\"map_series\"\\s*:\\s*\"([0-9.]+)\"").find(it)?.groupValues?.get(1) } } catch (e: Exception) { null } ?: guess

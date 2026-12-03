@@ -122,8 +122,11 @@ def prendre(serie, version, noms, m=None):
     os.makedirs(dossier, exist_ok=True)
     os.makedirs(os.path.join(DOSSIER, "meta"), exist_ok=True)
     libre = os.statvfs(dossier).f_bavail * os.statvfs(dossier).f_frsize
-    if total > libre:
-        sys.exit(f"Pas assez de place : il faut {taille(total)}, il reste {taille(libre)}.")
+    # Seules les cartes pas encore là comptent (une commande relancée ne redemande pas la place déjà prise).
+    manque = sum(cartes[n] for n in choisis if not (os.path.exists(os.path.join(dossier, n + ".mwm")) and os.path.getsize(os.path.join(dossier, n + ".mwm")) == cartes[n]))
+    manque -= sum(os.path.getsize(os.path.join(dossier, f)) for f in os.listdir(dossier) if f.endswith(".part"))
+    if manque > libre:
+        sys.exit(f"Pas assez de place : il manque {taille(manque)} à télécharger, il reste {taille(libre)}.")
     with open(os.path.join(dossier, "countries.txt"), "wb") as f:
         f.write(brut)
     try:
@@ -135,7 +138,11 @@ def prendre(serie, version, noms, m=None):
     for n in choisis:
         ok = telecharger(f"{base}maps/{serie}/{version}/{urllib.parse.quote(n)}.mwm", os.path.join(dossier, n + ".mwm"), cartes[n]) and ok
     # La liste des versions, que CoMaps lit en premier. Écrite à la fin : le serveur n'annonce que ce qu'il a.
-    ecrire_meta(m or meta())
+    # Une version incomplète n'est pas annoncée : CoMaps continue de recevoir l'ancienne, entière.
+    if ok:
+        ecrire_meta(m or meta())
+    elif not os.path.exists(os.path.join(DOSSIER, "meta", "maps.json")):
+        print("  La liste des cartes sera donnée à CoMaps quand le téléchargement sera complet.")
     print("Terminé." if ok else "Pas fini : relance la même commande.")
     print(f"Dans CoMaps : Paramètres → Avancé → Serveur de cartes personnalisées → l'adresse de ce serveur (ex. http://10.42.0.1).")
 
@@ -145,7 +152,8 @@ def ecrire_meta(m):
     for s, vs in sur_place().items():
         complets = [v for v, l in vs.items() if l]
         if s in m["map-series"] and complets:
-            m["map-series"][s]["latest"] = int(sorted(complets)[-1])
+            # La version la plus fournie (une mise à jour coupée en route laisse un dossier partiel).
+            m["map-series"][s]["latest"] = int(max(complets, key=lambda v: (len(vs[v]), v)))
     with open(os.path.join(DOSSIER, "meta", "maps.json"), "w") as f:
         json.dump(m, f)
 
@@ -208,9 +216,12 @@ def main():
             if s not in m["map-series"] or (serie and s != serie):
                 continue
             dernier = str(m["map-series"][s]["latest"]); ancien = sorted(vs)[-1]
-            noms = [n for n in vs[ancien] if n not in TOUJOURS]
-            if ancien == dernier:
-                print(f"Série {s} : déjà à jour ({dernier}).")
+            # Toutes les cartes de la série, quelle que soit la version : une mise à jour coupée puis relancée n'en oublie aucune.
+            noms = sorted({n for l in vs.values() for n in l if n not in TOUJOURS})
+            if not noms:
+                continue
+            if ancien == dernier and all(n in vs[dernier] for n in noms):
+                print(f"Série {s} : déjà à jour ({dernier})."); continue
             prendre(s, dernier, noms, m)
             # Les anciennes versions de la série ne servent plus une fois la nouvelle complète.
             if all(os.path.exists(os.path.join(DOSSIER, "maps", s, dernier, n + ".mwm")) for n in noms):

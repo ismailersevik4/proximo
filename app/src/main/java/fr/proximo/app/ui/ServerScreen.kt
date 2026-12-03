@@ -54,7 +54,7 @@ fun ServerScreen(onBack: () -> Unit) {
     Column(Modifier.fillMaxSize().background(Px.Bg)) {
         ScreenHeader("Serveur de quartier", onBack)
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
-            Text("Ce téléphone montre la Bibliothèque comme un site web à tous ceux qui sont connectés à son Wi-Fi, même sans Proximo et même sur iPhone : films et musique en lecture directe, revues, livres, téléchargements.",
+            Text("Ce téléphone montre la Bibliothèque, les Pages, le Quartier et les cartes comme un site web à tous ceux qui sont connectés à son Wi-Fi, même sans Proximo et même sur iPhone : films et musique en lecture directe, revues, livres, téléchargements.",
                 color = Px.Muted, fontSize = 13.sp)
             Spacer(Modifier.height(12.dp))
             Card {
@@ -106,7 +106,7 @@ fun ServerScreen(onBack: () -> Unit) {
                         st.addresses.forEach { (label, ip) -> Text("$label : http://$ip:${st.port}", color = Color.White, fontSize = 15.sp, modifier = Modifier.padding(vertical = 2.dp)) }
                         if (url != null) {
                             val urlQr by produceState<android.graphics.Bitmap?>(null, url) { value = withContext(Dispatchers.Default) { qrBitmap(url) } }
-                            QrBox(urlQr, "Scanne pour ouvrir la Bibliothèque")
+                            QrBox(urlQr, "Scanne pour ouvrir la page du quartier")
                         }
                     }
                 }

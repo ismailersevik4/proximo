@@ -56,11 +56,11 @@ fun MapsHelpDialog(url: String?, onClose: () -> Unit) {
         text = { Column(Modifier.verticalScroll(rememberScrollState())) {
             Text("Tu veux la carte", color = Px.Accent, fontWeight = FontWeight.Bold, fontSize = 15.sp)
             step(1, "Connecte-toi au Wi-Fi du serveur de quartier.")
-            step(2, "Dans Proximo : Bibliothèque → Applis → CoMaps → Télécharger, puis « Installer l'appli ».")
+            step(2, "Dans Proximo : Bibliothèque → catégorie Applis → CoMaps → « Récupérer », puis « Installer l'appli ».")
             step(3, "Ouvre CoMaps : Paramètres → Avancé → « Serveur de cartes personnalisées ».")
             step(4, "Tape l'adresse du serveur : ${url ?: "celle affichée chez la personne qui tient le serveur, du genre http://192.168.x.x:8080"}")
             step(5, "Dans CoMaps, zoome sur ta région et touche « Télécharger ».")
-            step(6, "Dans Proximo : Bibliothèque → Quartier → Carte → bouton « CoMaps » : les points d'eau, de soins… sont sur la carte.")
+            step(6, "Dans Proximo : Quartier → Carte → bouton « CoMaps » : les points d'eau, de soins… sont sur la carte.")
             Spacer(Modifier.height(12.dp))
             Text("Tu tiens le serveur (à faire avant, avec Internet)", color = Px.Accent, fontWeight = FontWeight.Bold, fontSize = 15.sp)
             step(1, "Dans Proximo : Profil → Serveur de quartier → allume-le.")
@@ -86,7 +86,7 @@ fun MapsSection(maps: MapStore, url: String?, onFetchApp: () -> Unit) {
     if (help) MapsHelpDialog(url) { help = false }
     Column(Modifier.fillMaxWidth().background(Px.Card, RoundedCornerShape(16.dp)).padding(16.dp, 12.dp)) {
         TextButton(onClick = { help = true }, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) { Text("📖 Mode d'emploi", color = Px.Accent, fontWeight = FontWeight.Bold) }
-        Text("Les gens autour peuvent télécharger ici les cartes avec les rues, pour l'appli CoMaps (jumelle gratuite d'Organic Maps, sans Internet). Ce téléphone les télécharge une fois, tant qu'il y a Internet.", color = Px.Muted, fontSize = 13.sp)
+        Text("Les gens autour peuvent télécharger ici les cartes avec les rues, pour l'appli CoMaps (jumelle libre et gratuite d'Organic Maps, sans Internet). Ce téléphone les télécharge une fois, tant qu'il y a Internet.", color = Px.Muted, fontSize = 13.sp)
         Spacer(Modifier.height(8.dp))
         if (local.isEmpty()) Text("Aucune carte sur ce téléphone.", color = Px.Warn, fontSize = 13.sp)
         local.forEach { s ->

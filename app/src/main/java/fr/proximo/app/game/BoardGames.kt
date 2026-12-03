@@ -168,7 +168,9 @@ object Pendu : Engine("pendu", "Pendu", "🔤", 2, 6, "2 à 6 joueurs · un mot 
     fun clean(w: String): String? {
         val t = w.trim()
         if (t.any { !(it.isLetter() || it == '-' || it == ' ' || it == '\'') }) return null
-        val n = java.text.Normalizer.normalize(t, java.text.Normalizer.Form.NFD).uppercase().filter { it in 'A'..'Z' }
+        // « œ » et « æ » n'ont pas de forme décomposée : sans cela « cœur » deviendrait « CUR ».
+        val n = java.text.Normalizer.normalize(t.replace("œ", "oe").replace("Œ", "OE").replace("æ", "ae").replace("Æ", "AE"), java.text.Normalizer.Form.NFD).uppercase().filter { it in 'A'..'Z' }
+        if (n.length != t.count { it.isLetter() } + t.count { it in "œŒæÆ" }) return null // une lettre inconnue (ø, ł…) : mot refusé
         return n.takeIf { it.length in 3..16 }
     }
     fun commit(word: String, secret: ByteArray): String = java.security.MessageDigest.getInstance("SHA-256").digest(word.toByteArray() + secret).joinToString("") { "%02x".format(it) }

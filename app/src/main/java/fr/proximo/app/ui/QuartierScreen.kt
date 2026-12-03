@@ -121,14 +121,36 @@ private fun ItemActions(lib: Library, id: String, mine: Boolean, what: String, o
 
 /** L'onglet « Quartier » de la Bibliothèque. */
 @Composable
-fun QuartierTab(onOpenChat: (String) -> Unit) {
+fun QuartierScreen(onOpenChat: (String) -> Unit, onOpenPage: (String) -> Unit, onOpenPost: (String) -> Unit, onEditMyPage: () -> Unit, onModeration: () -> Unit) {
+    val svc by serviceState()
+    val canMod by libState(false) { it.canModerate() }
+    Column(Modifier.fillMaxSize().background(Px.Bg)) {
+        Row(Modifier.fillMaxWidth().padding(16.dp, 14.dp, 8.dp, 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Quartier", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                Text("Annonces, carte, entraide et pages des voisins", color = Px.Muted, fontSize = 12.sp)
+            }
+            if (canMod) TextButton(onClick = onModeration) { Text("🛡️ Modération", color = Px.Warn) }
+        }
+        if (svc?.library == null) { Text("Le réseau Proximo ne tourne pas : le Quartier a besoin de lui pour recevoir les annonces et les points des voisins.", color = Px.Warn, fontSize = 14.sp, modifier = Modifier.padding(16.dp)); return@Column }
+        QuartierTab(onOpenChat, onOpenPage, onOpenPost, onEditMyPage)
+    }
+}
+
+/** Les quatre parties du Quartier. */
+@Composable
+fun QuartierTab(onOpenChat: (String) -> Unit, onOpenPage: (String) -> Unit = {}, onOpenPost: (String) -> Unit = {}, onEditMyPage: () -> Unit = {}) {
     var sub by rememberSaveable { mutableIntStateOf(0) }
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(12.dp, 0.dp, 12.dp, 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         QChip("📢 Annonces", sub == 0) { sub = 0 }
         QChip("🗺️ Carte", sub == 1) { sub = 1 }
         QChip("🛠️ Compétences", sub == 2) { sub = 2 }
+        QChip("📄 Pages", sub == 3) { sub = 3 }
     }
-    when (sub) { 0 -> AdsTab(onOpenChat); 1 -> MapTab(); else -> SkillsTab(onOpenChat) }
+    // Une ligne pour dire à quoi sert chaque partie (annonce du moment ou vitrine permanente ?).
+    Text(when (sub) { 0 -> "Un besoin ou une offre du moment, qui s'efface toute seule."; 1 -> "Les endroits utiles signalés par les voisins."; 2 -> "Qui sait faire quoi dans le quartier."; else -> "Ta vitrine permanente : services, boutique, association, blog." },
+        color = Px.Muted, fontSize = 12.sp, modifier = Modifier.padding(16.dp, 0.dp, 16.dp, 6.dp))
+    when (sub) { 0 -> AdsTab(onOpenChat); 1 -> MapTab(); 2 -> SkillsTab(onOpenChat); else -> PagesTab(onOpenPage, onOpenPost, onEditMyPage) }
 }
 
 /** « Lui écrire » si l'auteur est dans mes contacts. */
@@ -176,7 +198,7 @@ private fun AdsTab(onOpenChat: (String) -> Unit) {
             text = { Column(Modifier.verticalScroll(rememberScrollState())) {
                 if (a.photo != null) Bytes(a.photo, Modifier.fillMaxWidth().height(180.dp).clip(RoundedCornerShape(12.dp)))
                 if (a.text.isNotBlank()) Text(a.text, color = Color.White, fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp))
-                if (a.contact.isNotBlank()) Text("Contact : ${a.contact}", color = Px.Accent, fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp))
+                if (a.contact.isNotBlank()) Text("Où le trouver : ${a.contact}", color = Px.Accent, fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp))
                 Text("Par ${a.authorName} · publiée ${stamp(a.time)} · s'efface le ${dayText(a.until)}", color = Px.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
                 if (a.author != me) WriteButton(a.author, a.authorName) { open = null; onOpenChat(it) }
                 ItemActions(lib, a.id, a.author == me, "cette annonce", onDelete = { open = null; scope.launch(Dispatchers.IO) { lib.quartier.deleteAd(a) } }) { open = null }
@@ -271,7 +293,7 @@ private fun MapTab() {
                 Text("Plan sans fond de carte : toi au centre, le nord en haut. Les cercles donnent la distance.", color = Px.Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
             }
         }
-        item { Button(onClick = { if (!Locations.allowed(ctx)) askLocation.launch(android.Manifest.permission.ACCESS_FINE_LOCATION) else create = true }, modifier = Modifier.fillMaxWidth()) { Text("📍  Signaler un endroit ici", fontWeight = FontWeight.Bold) } }
+        item { Button(onClick = { if (!Locations.allowed(ctx)) askLocation.launch(android.Manifest.permission.ACCESS_FINE_LOCATION) else create = true }, modifier = Modifier.fillMaxWidth()) { Text("📍  Ajouter un point ici", fontWeight = FontWeight.Bold) } }
         if (located.isNotEmpty()) item {
             val none = "Ni Organic Maps ni CoMaps n'est installé sur ce téléphone. Installe l'une des deux et télécharge la carte de ta région."
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -281,7 +303,7 @@ private fun MapTab() {
             Text("Voir ces points sur une vraie carte, sans Internet : rues, chemins et guidage. Les cartes de CoMaps peuvent se récupérer sur un serveur de quartier.", color = Px.Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
             TextButton(onClick = { mapsHelp = true }) { Text("📖 Comment avoir la carte avec les rues ?", color = Px.Accent) }
         }
-        if (located.isEmpty()) item { Text("Aucun point pour l'instant. Tu es devant un point d'eau, un endroit où se soigner, un abri, un danger ? Signale-le : il apparaît chez tous les téléphones du quartier, avec la distance et la direction pour y aller.", color = Px.Muted, fontSize = 13.sp, modifier = Modifier.padding(8.dp)) }
+        if (located.isEmpty()) item { Text("Aucun point pour l'instant. Tu es devant un point d'eau, un endroit où se soigner, un abri, un danger ? Ajoute-le : il apparaît chez tous les téléphones du quartier, avec la distance et la direction pour y aller.", color = Px.Muted, fontSize = 13.sp, modifier = Modifier.padding(8.dp)) }
         items(located, key = { it.first.id + it.first.author }) { (p, dist, bearing) ->
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Px.Card).clickable { open = p }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(poiEmoji(p.cat), fontSize = 26.sp); Spacer(Modifier.width(10.dp))
@@ -359,7 +381,7 @@ private fun PoiDialog(lib: Library, onClose: () -> Unit) {
     var text by remember { mutableStateOf("") }
     var days by remember { mutableIntStateOf(30) }
     var busy by remember { mutableStateOf(false) }
-    AlertDialog(onDismissRequest = onClose, containerColor = Px.Card, title = { Text("Signaler un endroit ici", color = Color.White) },
+    AlertDialog(onDismissRequest = onClose, containerColor = Px.Card, title = { Text("Ajouter un point ici", color = Color.White) },
         text = { Column(Modifier.verticalScroll(rememberScrollState())) {
             Text("Le point est posé là où tu es maintenant : place-toi devant l'endroit.", color = Px.Muted, fontSize = 13.sp)
             LibRecords.POI_CATS.chunked(2).forEach { row -> Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) { row.forEach { (c, l) -> QChip("${poiEmoji(c)} $l", cat == c) { cat = c } } } }

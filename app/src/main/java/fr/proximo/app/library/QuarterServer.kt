@@ -52,7 +52,7 @@ class QuarterServer(private val ctx: Context, private val lib: Library) {
     private val me = Identity.get(ctx)
     private var scope = newScope()
     private fun newScope() = CoroutineScope(SupervisorJob() + Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _, e -> Log.e(tag, "tâche de fond", e) })
-    private var pool = Executors.newFixedThreadPool(16)
+    private var pool = Executors.newCachedThreadPool()
     @Volatile private var server: ServerSocket? = null
     private var reservation: WifiManager.LocalOnlyHotspotReservation? = null
     val state = MutableStateFlow(ServerState())
@@ -66,7 +66,7 @@ class QuarterServer(private val ctx: Context, private val lib: Library) {
 
     @Synchronized private fun start() {
         if (server != null) return
-        if (pool.isShutdown) pool = Executors.newFixedThreadPool(16)
+        if (pool.isShutdown) pool = Executors.newCachedThreadPool()
         scope = newScope()
         val s = listOf(8080, 8081, 8088, 0).firstNotNullOfOrNull { p -> try { ServerSocket(p, 50) } catch (e: Exception) { null } } ?: run { Log.w(tag, "aucun port libre"); return }
         server = s
@@ -191,6 +191,8 @@ class QuarterServer(private val ctx: Context, private val lib: Library) {
             val query = full.substringAfter('?', "")
             // CoMaps réglé sur ce serveur : la liste des versions, puis ses cartes (avec reprise).
             maps.file(path)?.let { f -> sendRaw(out, f, range, method); return }
+            // Carte ou liste absente : un vrai « introuvable », pas la page d'accueil (CoMaps la prendrait pour une carte).
+            if (path.startsWith("/maps/") || path.startsWith("/meta/")) { respond(out, "404 Not Found", "text/plain", ByteArray(0), method); return }
             when {
                 path == "/api/info" -> json(out, JSONObject().put("nom", "Serveur de quartier de ${me.name}").put("type", "android").put("fichiers", webItems().size).put("admin", false).put("pages", true).put("quartier", true), method)
                 path == "/api/catalogue" -> {

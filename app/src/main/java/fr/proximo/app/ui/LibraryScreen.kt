@@ -143,9 +143,7 @@ fun LibraryScreen(onOpen: (String) -> Unit, onModeration: () -> Unit, onOpenPage
             }
         }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(12.dp, 2.dp, 12.dp, 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Chip("📁 Fichiers", section == 0) { section = 0 }
-            Chip("📄 Pages", section == 1) { section = 1 }
-            Chip("🏘️ Quartier", section == 2) { section = 2 }
+            Text("Films, musique, revues, livres, applis… Les annonces, la carte et les pages sont dans l'onglet Quartier.", color = Px.Muted, fontSize = 12.sp)
         }
         if (lib == null) {
             Text("Le réseau Proximo ne tourne pas : la Bibliothèque a besoin de lui pour trouver les fichiers des voisins.", color = Px.Warn, fontSize = 14.sp, modifier = Modifier.padding(16.dp))
@@ -341,6 +339,7 @@ fun LibraryDetail(cid: String, onBack: () -> Unit, onPlay: (String) -> Unit) {
             val playable = it.isVideo || it.isAudio
             val onPhone = l?.complete == true || l?.own == true
             var apkConfirm by remember { mutableStateOf(false) }
+            val isContact by dbState(false) { db -> db.contact(it.author)?.accepted == true }
             fun openExternal() {
                 // Une appli à installer : on demande d'abord confirmation (n'importe qui peut partager un fichier .apk).
                 if (it.isApk) { apkConfirm = true; return }
@@ -360,7 +359,7 @@ fun LibraryDetail(cid: String, onBack: () -> Unit, onPlay: (String) -> Unit) {
             if (apkConfirm) AlertDialog(
                 onDismissRequest = { apkConfirm = false }, containerColor = Px.Card,
                 title = { Text("Installer cette appli ?", color = Color.White) },
-                text = { Text("« ${it.title} » est une appli Android partagée par ${if (mine) "toi" else it.authorName}. Une appli peut lire tes données ou abîmer ton téléphone : installe-la seulement si tu fais confiance à la personne qui la partage. Android te demandera ensuite de confirmer.", color = Px.Muted) },
+                text = { Text("« ${it.title} » est une appli Android partagée par ${if (mine) "toi" else it.authorName}. ${if (mine) "" else if (isContact) "Cette personne est dans tes contacts. " else "⚠️ Cette personne n'est pas dans tes contacts, et le nom affiché n'est pas vérifié. "}Une appli peut lire tes données ou abîmer ton téléphone : installe-la seulement si tu fais confiance à la personne qui la partage. Android te demandera ensuite de confirmer.", color = Px.Muted) },
                 confirmButton = { TextButton(onClick = { apkConfirm = false; installApk() }) { Text("Installer", fontWeight = FontWeight.Bold) } },
                 dismissButton = { TextButton(onClick = { apkConfirm = false }) { Text("Annuler", color = Px.Muted) } },
             )
@@ -410,7 +409,7 @@ fun LibraryDetail(cid: String, onBack: () -> Unit, onPlay: (String) -> Unit) {
         if (confirmDelete && l != null) AlertDialog(
             onDismissRequest = { confirmDelete = false }, containerColor = Px.Card,
             title = { Text(if (l.own) "Ne plus partager ?" else "Supprimer ?", color = Color.White) },
-            text = { Text(if (l.own) "Ton fichier n'est pas effacé de ton téléphone : il n'est simplement plus proposé aux voisins depuis ton téléphone." else "Le fichier reçu est effacé de ton téléphone. Tu pourras le récupérer de nouveau chez un voisin.", color = Px.Muted) },
+            text = { Text(if (l.own) "Ton fichier n'est pas effacé de ton téléphone : mais il est retiré de la Bibliothèque de tout le monde, y compris chez ceux qui l'avaient déjà récupéré." else "Le fichier reçu est effacé de ton téléphone. Tu pourras le récupérer de nouveau chez un voisin.", color = Px.Muted) },
             confirmButton = { TextButton(onClick = { confirmDelete = false; scope.launch(Dispatchers.IO) { lib?.remove(cid) } }) { Text(if (l.own) "Ne plus partager" else "Supprimer", color = Px.Danger) } },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Annuler", color = Px.Muted) } },
         )
