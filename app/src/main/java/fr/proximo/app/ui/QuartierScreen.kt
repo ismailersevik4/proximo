@@ -239,6 +239,8 @@ private fun MapTab() {
     var cat by rememberSaveable { mutableStateOf("") }
     var open by remember { mutableStateOf<LPoi?>(null) }
     var create by remember { mutableStateOf(false) }
+    var mapsHelp by remember { mutableStateOf(false) }
+    if (mapsHelp) MapsHelpDialog(null) { mapsHelp = false }
     val askLocation = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> if (ok) scope.launch { here = Locations.current(ctx) } else svc?.messenger?.event("Position refusée : autorise-la dans les réglages Android de Proximo") }
     LaunchedEffect(Unit) { here = withContext(Dispatchers.IO) { Locations.lastKnown(ctx) }; Locations.current(ctx, maxWaitMs = 6000)?.let { here = it } }
     val me = lib.quartier.myId
@@ -277,6 +279,7 @@ private fun MapTab() {
                 OutlinedButton(onClick = { if (!openInOrganicMaps(ctx, located.map { it.first }, preferCoMaps = true)) svc?.messenger?.event(none) }, modifier = Modifier.weight(1f)) { Text("🗺️ CoMaps", maxLines = 1) }
             }
             Text("Voir ces points sur une vraie carte, sans Internet : rues, chemins et guidage. Les cartes de CoMaps peuvent se récupérer sur un serveur de quartier.", color = Px.Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+            TextButton(onClick = { mapsHelp = true }) { Text("📖 Comment avoir la carte avec les rues ?", color = Px.Accent) }
         }
         if (located.isEmpty()) item { Text("Aucun point pour l'instant. Tu es devant un point d'eau, un endroit où se soigner, un abri, un danger ? Signale-le : il apparaît chez tous les téléphones du quartier, avec la distance et la direction pour y aller.", color = Px.Muted, fontSize = 13.sp, modifier = Modifier.padding(8.dp)) }
         items(located, key = { it.first.id + it.first.author }) { (p, dist, bearing) ->

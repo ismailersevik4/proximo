@@ -190,7 +190,7 @@ class MapStore(private val ctx: Context) {
                     ?.let { Regex("\"map_series\"\\s*:\\s*\"([0-9.]+)\"").find(it)?.groupValues?.get(1) } } catch (e: Exception) { null } ?: guess
                 val uri = androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f)
                 val desc = "Appli de cartes gratuite qui marche sans Internet : rues, chemins, guidage." + (if (series.isNotBlank()) " Série de cartes : $series." else "") +
-                    " Après l'installation : Réglages → tout en bas → Serveur de cartes personnalisé → l'adresse du serveur de quartier."
+                    " Après l'installation : Paramètres → Avancé → Serveur de cartes personnalisées → l'adresse du serveur de quartier."
                 val msg = lib.add(uri, "CoMaps $tag (cartes sans Internet)", "appli", desc, LibScope.ALL)
                 if (listOf("illisible", "interrompue", "trop gros", "impossible").any { msg.contains(it, ignoreCase = true) }) { progress.value = MapProgress(false, message = "Appli CoMaps : $msg"); return@launch }
                 File(appDir, "app.json").writeText(JSONObject().put("tag", tag).put("series", series).put("file", name).toString())

@@ -36,9 +36,9 @@ CoMaps est une appli de cartes gratuite qui marche sans Internet (la jumelle d'O
    sudo python3 /opt/proximo/cartes.py prendre France_Rhone-Alpes_Rhone France_Rhone-Alpes_Loire
    ```
    `prendre France` télécharge toute la France (92 cartes, 5,5 Go). Une commande coupée se relance : elle reprend où elle s'était arrêtée. `etat` montre ce qui est là, `maj` met à jour.
-2. Sur chaque téléphone, dans CoMaps : Réglages → tout en bas → « Serveur de cartes personnalisé » → l'adresse du serveur (par exemple `http://10.42.0.1`), puis télécharger la région comme d'habitude.
+2. Sur chaque téléphone, dans CoMaps : Paramètres → Avancé → « Serveur de cartes personnalisées » → l'adresse du serveur (par exemple `http://10.42.0.1`), puis télécharger la région comme d'habitude.
 
-À savoir : une version de CoMaps n'accepte que les cartes de sa « série » (écrite dans CoMaps → À propos). `cartes.py series` montre les séries ; `--serie 2026.06.28` en choisit une autre que la plus récente. Le plus simple est de déposer aussi l'APK de CoMaps dans le dossier `Applis` : tout le monde aura la même version.
+À savoir : une version de CoMaps n'accepte que les cartes de sa « série » (la plus récente dont la date est avant celle de la version de CoMaps, écrite en bas de CoMaps → Paramètres). `cartes.py series` montre les séries ; `--serie 2026.06.28` en choisit une autre que la plus récente. Le plus simple est de déposer aussi l'APK de CoMaps dans le dossier `Applis` : tout le monde aura la même version.
 
 ## Bon à savoir
 

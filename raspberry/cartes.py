@@ -3,7 +3,7 @@
 Cartes hors ligne pour CoMaps, à distribuer par le serveur de quartier Proximo.
 
 CoMaps (appli de cartes libre, jumelle d'Organic Maps) peut télécharger ses cartes depuis un serveur
-personnel au lieu d'Internet : dans CoMaps, Réglages → tout en bas → « Serveur de cartes personnalisé »,
+personnel au lieu d'Internet : dans CoMaps, Paramètres → Avancé → « Serveur de cartes personnalisées »,
 on tape l'adresse du serveur de quartier. Ce script remplit le dossier des cartes TANT QU'IL Y A INTERNET.
 
   python3 cartes.py series                 les séries de cartes (une version de CoMaps = une série)
@@ -13,8 +13,8 @@ on tape l'adresse du serveur de quartier. Ce script remplit le dossier des carte
   python3 cartes.py etat                   ce qui est déjà sur le serveur
   python3 cartes.py maj                    reprend les mêmes cartes dans la dernière version de leur série
 
-Option : --serie 2026.10.27 (par défaut, la série la plus récente). La série de ton CoMaps est écrite
-dans CoMaps → À propos. Les téléphones doivent avoir un CoMaps de la même série que les cartes du serveur.
+Option : --serie 2026.10.27 (par défaut, la série la plus récente). La bonne série est la plus récente dont la date
+est avant celle de ta version de CoMaps (écrite en bas de CoMaps → Paramètres). Les téléphones doivent avoir un CoMaps de la même série que les cartes du serveur.
 Dossier des cartes : variable PROXIMO_CARTES (par défaut /srv/proximo/cartes).
 """
 import json
@@ -137,7 +137,7 @@ def prendre(serie, version, noms, m=None):
     # La liste des versions, que CoMaps lit en premier. Écrite à la fin : le serveur n'annonce que ce qu'il a.
     ecrire_meta(m or meta())
     print("Terminé." if ok else "Pas fini : relance la même commande.")
-    print(f"Dans CoMaps : Réglages → Serveur de cartes personnalisé → l'adresse de ce serveur (ex. http://10.42.0.1).")
+    print(f"Dans CoMaps : Paramètres → Avancé → Serveur de cartes personnalisées → l'adresse de ce serveur (ex. http://10.42.0.1).")
 
 
 def ecrire_meta(m):
@@ -186,7 +186,7 @@ def main():
         for s in sorted(m["map-series"]):
             v = m["map-series"][s]
             print(f"{s}  {'ancienne' if v.get('status') == 'EOL' else 'en cours'}  dernière version des cartes : {v['latest']}")
-        print("La série de ton CoMaps est écrite dans CoMaps → À propos.")
+        print("La bonne série : la plus récente dont la date est avant celle de ta version de CoMaps (en bas de CoMaps → Paramètres).")
     elif cmd == "liste":
         serie = choisir_serie(m, serie); version = m["map-series"][serie]["latest"]
         _, cartes = pays(serveur(version), serie, version)

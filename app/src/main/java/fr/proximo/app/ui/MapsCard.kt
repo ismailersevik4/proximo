@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -45,7 +46,32 @@ import fr.proximo.app.library.MapStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private fun mapSize(b: Long): String = if (b >= 1_000_000_000L) "%.1f Go".format(java.util.Locale.FRANCE, b / 1e9) else "${maxOf(1, b / 1_000_000)} Mo"
+private fun mapSize(b: Long): String = when { b >= 1_000_000_000L -> "%.1f Go".format(java.util.Locale.FRANCE, b / 1e9); b <= 0L -> "0 Mo"; else -> "${maxOf(1, b / 1_000_000)} Mo" }
+
+/** Mode d'emploi en quelques étapes : installer CoMaps et ses cartes depuis Proximo, sans Internet. */
+@Composable
+fun MapsHelpDialog(url: String?, onClose: () -> Unit) {
+    @Composable fun step(n: Int, t: String) { Row(Modifier.padding(vertical = 4.dp)) { Text("$n.", color = Px.Accent, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.padding(end = 8.dp)); Text(t, color = Color.White, fontSize = 14.sp) } }
+    AlertDialog(onDismissRequest = onClose, containerColor = Px.Card, title = { Text("La carte avec les rues, sans Internet", color = Color.White) },
+        text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+            Text("Tu veux la carte", color = Px.Accent, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            step(1, "Connecte-toi au Wi-Fi du serveur de quartier.")
+            step(2, "Dans Proximo : Bibliothèque → Applis → CoMaps → Télécharger, puis « Installer l'appli ».")
+            step(3, "Ouvre CoMaps : Paramètres → Avancé → « Serveur de cartes personnalisées ».")
+            step(4, "Tape l'adresse du serveur : ${url ?: "celle affichée chez la personne qui tient le serveur, du genre http://192.168.x.x:8080"}")
+            step(5, "Dans CoMaps, zoome sur ta région et touche « Télécharger ».")
+            step(6, "Dans Proximo : Bibliothèque → Quartier → Carte → bouton « CoMaps » : les points d'eau, de soins… sont sur la carte.")
+            Spacer(Modifier.height(12.dp))
+            Text("Tu tiens le serveur (à faire avant, avec Internet)", color = Px.Accent, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            step(1, "Dans Proximo : Profil → Serveur de quartier → allume-le.")
+            step(2, "Partie 4 : touche « Télécharger l'appli CoMaps ».")
+            step(3, "Touche « Télécharger des cartes », cherche ta région, coche, puis « Télécharger ».")
+            step(4, "Donne aux gens le nom du Wi-Fi et l'adresse (parties 1 et 2 de l'écran).")
+            Spacer(Modifier.height(8.dp))
+            Text("Tu as encore Internet ? Pas besoin de serveur : installe CoMaps et télécharge ta région directement dedans.", color = Px.Muted, fontSize = 12.sp)
+        } },
+        confirmButton = { TextButton(onClick = onClose) { Text("Compris", fontWeight = FontWeight.Bold) } })
+}
 
 /** Réglage du serveur de quartier : les cartes hors ligne de l'appli CoMaps, à télécharger ici puis à distribuer. */
 @Composable
@@ -56,7 +82,10 @@ fun MapsSection(maps: MapStore, url: String?, onFetchApp: () -> Unit) {
     val app by produceState<Pair<String, String>?>(null, tick, prog.running) { value = withContext(Dispatchers.IO) { maps.app() } }
     var pick by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
+    var help by remember { mutableStateOf(false) }
+    if (help) MapsHelpDialog(url) { help = false }
     Column(Modifier.fillMaxWidth().background(Px.Card, RoundedCornerShape(16.dp)).padding(16.dp, 12.dp)) {
+        TextButton(onClick = { help = true }, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) { Text("📖 Mode d'emploi", color = Px.Accent, fontWeight = FontWeight.Bold) }
         Text("Les gens autour peuvent télécharger ici les cartes avec les rues, pour l'appli CoMaps (jumelle gratuite d'Organic Maps, sans Internet). Ce téléphone les télécharge une fois, tant qu'il y a Internet.", color = Px.Muted, fontSize = 13.sp)
         Spacer(Modifier.height(8.dp))
         if (local.isEmpty()) Text("Aucune carte sur ce téléphone.", color = Px.Warn, fontSize = 13.sp)
@@ -89,8 +118,8 @@ fun MapsSection(maps: MapStore, url: String?, onFetchApp: () -> Unit) {
         }
         if (local.isNotEmpty()) {
             Spacer(Modifier.height(8.dp))
-            Text("Pour les récupérer : dans CoMaps, Réglages → tout en bas → « Serveur de cartes personnalisé », taper ${url ?: "l'adresse du serveur (plus haut)"} puis télécharger la région comme d'habitude.", color = Px.AccentSoft, fontSize = 12.sp)
-            Text("CoMaps doit être de la même série que les cartes (elle est écrite dans CoMaps → À propos). Le plus simple : le bouton « Télécharger l'appli CoMaps » la met dans la Bibliothèque, tout le monde aura la même.", color = Px.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+            Text("Pour les récupérer : dans CoMaps, Paramètres → Avancé → « Serveur de cartes personnalisées », taper ${url ?: "l'adresse du serveur (plus haut)"} puis télécharger la région comme d'habitude.", color = Px.AccentSoft, fontSize = 12.sp)
+            Text("CoMaps doit être de la même série que les cartes : la série la plus récente dont la date est avant celle de la version de CoMaps (version écrite en bas de CoMaps → Paramètres). Le plus simple : le bouton « Télécharger l'appli CoMaps » la met dans la Bibliothèque, tout le monde aura la même.", color = Px.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
         }
     }
     if (pick) MapPicker(maps, local) { pick = false }
@@ -132,7 +161,7 @@ private fun MapPicker(maps: MapStore, local: List<MapSet>, onClose: () -> Unit) 
             if (error.isNotBlank()) Text(error, color = Px.Warn, fontSize = 13.sp)
             else if (series == null) Text("Recherche des cartes…", color = Px.Muted)
             else {
-                Text("Série de cartes (celle de ton CoMaps, écrite dans CoMaps → À propos)", color = Px.Accent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                Text("Série de cartes : la plus récente dont la date est avant celle de ta version de CoMaps (écrite en bas de CoMaps → Paramètres)", color = Px.Accent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                 Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     series!!.filter { it.active }.forEach { s -> Text(s.id, color = if (s == chosen) Px.Bg else Color.White, fontSize = 13.sp, fontWeight = if (s == chosen) FontWeight.Bold else FontWeight.Normal,
                         modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(if (s == chosen) Px.Accent else Px.Card2).clickable { chosen = s }.padding(12.dp, 7.dp)) }
