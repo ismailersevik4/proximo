@@ -71,7 +71,7 @@ class Library(private val ctx: Context, private val core: MeshCore) {
 
     fun start() {
         scope.launch {
-            try { applyModeration(); resumeDownloads() } catch (e: Exception) { Log.e(tag, "démarrage", e) }
+            try { applyModeration(); resumeDownloads(); retractOrphans() } catch (e: Exception) { Log.e(tag, "démarrage", e) }
             var n = 0
             while (true) {
                 delay(400)
@@ -352,8 +352,14 @@ class Library(private val ctx: Context, private val core: MeshCore) {
         if (l?.own == true) try { ctx.contentResolver.releasePersistableUriPermission(Uri.parse(l.uri), Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
         File(dir, "$cid.hl").delete()
         db.removeLocal(cid)
-        // Mon fichier privé n'a pas d'autre trace : sa fiche part avec lui.
-        itemsOf(cid).filter { it.author == me.id && it.scope == LibScope.PRIVATE }.forEach { db.removeRecord(it.recordId); itemCache.remove(it.recordId) }
+        // Mon propre fichier : sa fiche part avec lui, et un retrait signé le fait disparaître aussi chez les autres
+        // (sinon il resterait affiché partout, « pas à portée », sans que personne puisse le récupérer).
+        val mine = itemsOf(cid).filter { it.author == me.id }
+        if (l?.own == true && mine.any { it.scope != LibScope.PRIVATE }) {
+            val del = LibRecords.make("del", JSONObject().put("a", me.id).put("cid", cid).put("t", maxOf(System.currentTimeMillis(), mine.maxOf { it.time } + 1)), me.sigPriv, me.sigPub)
+            if (db.saveRecord(del)) spread(listOf(del), except = null)
+        }
+        if (l?.own == true || mine.all { it.scope == LibScope.PRIVATE }) mine.forEach { db.removeRecord(it.recordId); itemCache.remove(it.recordId) }
         progress.value = progress.value - cid
         announceHaveSoon()
     }
@@ -654,6 +660,30 @@ class Library(private val ctx: Context, private val core: MeshCore) {
             }
         }
     }
+    /**
+     * Réparation : un fichier que j'avais partagé puis supprimé avec une ancienne version restait affiché partout
+     * (« partagé par toi, pas à portée »). Ses fiches sont retirées ici et chez les autres.
+     */
+    private fun retractOrphans() {
+        val orphans = allItems().filter { it.author == me.id && db.local(it.cid)?.own != true }
+        for ((cid, l) in orphans.groupBy { it.cid }) {
+            if (l.any { it.scope != LibScope.PRIVATE }) {
+                val del = LibRecords.make("del", JSONObject().put("a", me.id).put("cid", cid).put("t", maxOf(System.currentTimeMillis(), l.maxOf { it.time } + 1)), me.sigPriv, me.sigPub)
+                if (db.saveRecord(del)) spread(listOf(del), except = null)
+            }
+            l.forEach { db.removeRecord(it.recordId); itemCache.remove(it.recordId) }
+        }
+    }
+
+    /** Un auteur a retiré son fichier : sa fiche disparaît ici, et la copie reçue aussi si plus personne ne le propose. */
+    private fun retract(del: LibRecord) {
+        val cid = del.subject
+        itemsOf(cid).filter { it.author == del.author && it.time <= del.time }.forEach { db.removeRecord(it.recordId); itemCache.remove(it.recordId) }
+        if (itemsOf(cid).isEmpty() && db.local(cid)?.own == false) remove(cid)
+    }
+    /** Ce téléphone partage-t-il lui-même un fichier de ce nom ? (pour l'appli CoMaps mise par le serveur) */
+    fun sharesOwnFile(fileName: String): Boolean = allItems().any { it.author == me.id && it.fileName == fileName && db.local(it.cid)?.own == true }
+
     private fun onRecords(peerId: String, bin: ByteArray) {
         val arr = try { JSONArray(String(bin)) } catch (e: Exception) { return }
         val now = System.currentTimeMillis()
@@ -664,11 +694,14 @@ class Library(private val ctx: Context, private val core: MeshCore) {
             if (db.hasRecord(r.id)) continue
             // Une fiche « Mes contacts » ne vient que de son auteur, en direct.
             if (r.kind == "item" && r.scope == LibScope.CONTACTS && r.author != peerId) continue
+            // Fichier retiré par son auteur : sa fiche d'avant le retrait n'est plus acceptée.
+            if (r.kind == "item" && db.versions("del", r.subject, r.author).any { it.second >= r.time }) continue
             if (saveVersioned(r)) {
                 fresh.add(r)
                 if (r.kind == "mod") modChanged = true
                 if (r.kind == "rep") newReports++
                 if (r.kind == "post") pages.onNewPost(r)
+                if (r.kind == "del") retract(r)
             }
         }
         if (modChanged) applyModeration()

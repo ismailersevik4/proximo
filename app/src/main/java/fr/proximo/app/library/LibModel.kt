@@ -92,7 +92,7 @@ object LibRecords {
         return LibRecord(idOf(kind, d, sig), kind, subjectOf(kind, data), data.optString("by", data.optString("a")), data.optLong("t"), json, if (kind == "item") data.optString("sc", LibScope.ALL) else "")
     }
 
-    private fun subjectOf(kind: String, d: JSONObject) = when (kind) { "item" -> d.optString("cid"); "rep" -> d.optString("c"); "page" -> d.optString("pg"); "post", "com", "ad", "poi" -> d.optString("id"); "skill" -> d.optString("sk"); else -> d.optString("s") }
+    private fun subjectOf(kind: String, d: JSONObject) = when (kind) { "item", "del" -> d.optString("cid"); "rep" -> d.optString("c"); "page" -> d.optString("pg"); "post", "com", "ad", "poi" -> d.optString("id"); "skill" -> d.optString("sk"); else -> d.optString("s") }
     /** Identifiant de la page d'un téléphone (une page par personne, comme un Skyblog). */
     fun pageIdOf(authorId: String): String = Hex.enc(Crypto.sha256("proximo-page|$authorId".toByteArray()).copyOfRange(0, 16))
     /** Les fiches qui ont des versions : seule la plus récente de chaque auteur compte. */
@@ -131,6 +131,8 @@ object LibRecords {
                     // Sous-titres : rattachés à une vidéo, et petits.
                     (!data.has("for") || (HEX32.matches(data.optString("for")) && data.optLong("s") <= Library.SUB_MAX_BYTES))
                 "rep" -> data.optString("by") == signer && HEX32.matches(data.optString("c")) && data.optString("r").length <= 200
+                // Retrait : l'auteur d'un fichier le retire de la Bibliothèque de tout le monde.
+                "del" -> data.optString("a") == signer && HEX32.matches(data.optString("cid"))
                 // Pages (Skyblog du quartier) : une page par téléphone, des articles et des commentaires, tous signés par leur auteur.
                 "page" -> data.optString("a") == signer && data.optString("pg") == pageIdOf(signer) && data.optString("n").length in 1..80 &&
                     data.optString("ds").length <= 3000 && data.optString("ct").length <= 300 && data.optString("li").length <= 120 &&

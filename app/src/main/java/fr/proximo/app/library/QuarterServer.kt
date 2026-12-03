@@ -57,7 +57,7 @@ class QuarterServer(private val ctx: Context, private val lib: Library) {
     private var reservation: WifiManager.LocalOnlyHotspotReservation? = null
     val state = MutableStateFlow(ServerState())
     /** Cartes hors ligne pour l'appli CoMaps, servies aux téléphones réglés sur ce serveur. */
-    val maps = MapStore(ctx)
+    val maps = MapStore(ctx).also { it.lib = lib }
     /** Met la dernière appli CoMaps officielle dans la Bibliothèque (catégorie Applis). */
     fun fetchCoMaps() = maps.downloadApp(lib)
 

@@ -4,7 +4,7 @@ Messagerie Android **sans Internet** : les téléphones se parlent directement e
 
 Conçu et développé par **Ismail Ersevik**.
 
-## Ce que fait l'appli (version 1.14.2, APK 35)
+## Ce que fait l'appli (version 1.14.3, APK 36)
 
 - **Radar** : les téléphones Proximo à portée, avec distance approximative, ceux déjà en contact et les inconnus (« ? »).
 - **Contacts** : ajout depuis le radar, par QR code ou par code `PRX-XXXX-XXXX` (l'ajout se fait dès que les deux téléphones sont à portée).
@@ -29,6 +29,7 @@ Conçu et développé par **Ismail Ersevik**.
 - **Jeux du salon** (1.12.0) : échecs, dames (10 × 10), bataille navale et pendu ; petits chevaux, memory, okey, cartes de couleurs, belote (à 4), loup-garou (4 à 10, le téléphone fait le meneur) et dessin à faire deviner. À deux avec un contact, à plusieurs dans un groupe : celui qui lance ouvre un salon, les autres rejoignent, il lance la partie. Dés et cartes viennent d'un tirage commun (chaque téléphone apporte une part de hasard, engagée d'avance) ; grilles de bataille navale et mot du pendu sont scellés au départ et vérifiés à la fin. Limite connue : aux jeux de cartes, l'appli connaît l'ordre du paquet et cache seulement le jeu des autres à l'écran.
 - **Quartier** (Bibliothèque → Quartier, 1.13.0) : petites annonces (je donne, je cherche, j'échange, je vends, coup de main) avec photo et date de fin ; carte partagée (eau, nourriture, soins, abri, courant, rendez-vous, danger) posée à sa position, affichée en plan sans fond de carte avec distance et direction, et ouverte d'un bouton sur la vraie carte hors ligne d'Organic Maps si l'appli est installée (1.13.1) ; annuaire des compétences (une fiche par personne). Fiches signées qui circulent comme les Pages, même modération, effacées partout à leur date de fin.
 - **Applis dans la Bibliothèque** (1.13.2) : un fichier .apk (Organic Maps par exemple) est rangé dans la catégorie « Applis » et s'installe d'un bouton, après un avertissement et la confirmation d'Android.
+- **Retirer un fichier partagé** (1.14.3) : supprimer son propre fichier le retire aussi de la Bibliothèque des autres (retrait signé par l'auteur) ; les fichiers supprimés avec une version plus ancienne sont nettoyés au démarrage.
 - **Serveur de quartier** (1.13.4) : la page du navigateur a un onglet « Quartier » en lecture seule (annonces, points de la carte, compétences) sur le serveur Android, et la catégorie « Applis » partout.
 - **Cartes avec les rues** (1.14.0) : le serveur de quartier (téléphone Android ou Raspberry) distribue les cartes hors ligne de l'appli CoMaps, jumelle libre d'Organic Maps. Il les télécharge une fois avec Internet (Serveur de quartier → 4, ou `cartes.py` sur le Raspberry) ; dans CoMaps, Paramètres → Avancé → « Serveur de cartes personnalisées » → l'adresse du serveur. CoMaps doit être de la même série que les cartes. Dans Quartier → Carte, deux boutons ouvrent les points dans Organic Maps ou dans CoMaps. Un bouton du serveur télécharge aussi l'appli CoMaps officielle et la range dans la Bibliothèque, catégorie Applis (1.14.1).
 - **Sondages** (menu d'une discussion, 1.13.0) : une question, 2 à 6 réponses ; un vote est une réaction chiffre sur le message, donc lisible aussi sur une version plus ancienne.

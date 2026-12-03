@@ -155,7 +155,13 @@ class MapStore(private val ctx: Context) {
 
     // ---------- l'appli CoMaps elle-même ----------
     /** L'appli CoMaps déjà mise dans la Bibliothèque par ce téléphone : (version, série de cartes), ou null. */
-    fun app(): Pair<String, String>? = try { JSONObject(File(appDir, "app.json").readText()).let { it.getString("tag") to it.optString("series") } } catch (e: Exception) { null }
+    fun app(): Pair<String, String>? = try {
+        val o = JSONObject(File(appDir, "app.json").readText())
+        // Retirée de la Bibliothèque depuis : on l'oublie, et son fichier est effacé.
+        if (lib?.sharesOwnFile(o.optString("file")) == false) { appDir.deleteRecursively(); null } else o.getString("tag") to o.optString("series")
+    } catch (e: Exception) { null }
+    /** La Bibliothèque de ce téléphone (pour savoir si l'appli CoMaps y est toujours). */
+    @Volatile var lib: Library? = null
     private val appDir = File(ctx.filesDir, "applis")
 
     /**
