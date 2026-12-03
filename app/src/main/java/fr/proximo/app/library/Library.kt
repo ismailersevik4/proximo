@@ -76,7 +76,7 @@ class Library(private val ctx: Context, private val core: MeshCore) {
             while (true) {
                 delay(400)
                 try { tickDownloads() } catch (e: Exception) { Log.e(tag, "réceptions", e) }
-                if (++n % 1500 == 0) try { db.purge(System.currentTimeMillis()); quartier.purgeExpired() } catch (e: Exception) { Log.e(tag, "ménage", e) } // toutes les 10 min
+                if (++n % 1500 == 0) try { quartier.purgeExpired(); db.purge(System.currentTimeMillis(), me.id) } catch (e: Exception) { Log.e(tag, "ménage", e) } // toutes les 10 min
                 if (n % 25 == 0) cleanAvailability()
             }
         }
@@ -140,8 +140,44 @@ class Library(private val ctx: Context, private val core: MeshCore) {
         return out
     }
     private fun itemsOf(cid: String): List<LibItem> { allItems(); return itemsByCid[cid] ?: emptyList() }
-    /** La première fiche connue pour ce contenu. */
-    fun itemFor(cid: String): LibItem? = itemsOf(cid).minByOrNull { it.time }
+    /** Fiches dont un vrai morceau a prouvé qu'elles mentent sur la taille ou les morceaux (oubliées au redémarrage, puis reprouvées). */
+    private val lying: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private fun pieceSizeFor(size: Long) = if (size <= 1_073_741_824L) 262_144 else 1_048_576
+    /**
+     * La fiche à suivre pour ce contenu : la plus ancienne, sans celles des auteurs bloqués.
+     * Si des fiches ne sont pas d'accord sur la taille ou les morceaux (fausse fiche glissée par quelqu'un), on garde
+     * celle qui colle à la liste d'empreintes connue, puis ma propre fiche, puis celle qui colle à ce que j'ai déjà.
+     */
+    fun itemFor(cid: String): LibItem? {
+        val m = mod()
+        val l = itemsOf(cid).filter { !m.isBanned(it.author) && it.recordId !in lying }.sortedBy { it.time }
+        val first = l.firstOrNull() ?: return null
+        if (l.all { it.size == first.size && it.pieceSize == first.pieceSize }) return first
+        val loc = db.local(cid); val np = File(dir, "$cid.hl").length() / 32
+        fun score(i: LibItem) = (if (np > 0 && i.pieces.toLong() == np) 8 else 0) + (if (loc?.own == true && i.author == me.id) 4 else 0) +
+            (if (loc != null && i.size == loc.size && i.pieces == loc.pieces) 2 else 0) + (if (i.pieceSize == pieceSizeFor(i.size)) 1 else 0)
+        return l.maxByOrNull { score(it) } // à égalité : la plus ancienne
+    }
+    /**
+     * Preuve qu'une fiche ment : un morceau vrai (bonne empreinte) n'a pas la taille annoncée, ou la vraie liste
+     * d'empreintes n'a pas le nombre de morceaux annoncé. Elle est mise de côté et la réception repart avec une autre
+     * fiche du même contenu s'il y en a une (sinon la réception est abandonnée).
+     */
+    @Synchronized private fun dropLying(cid: String, bad: LibItem) {
+        fun same(i: LibItem) = i.size == bad.size && i.pieceSize == bad.pieceSize
+        if (active[cid]?.item?.let { same(it) } == false) return // déjà reparti avec une autre fiche
+        itemsOf(cid).filter { same(it) }.forEach { lying.add(it.recordId) }
+        active.remove(cid)?.let { d -> synchronized(d) { db.saveBits(cid, d.bits); try { d.raf.close() } catch (_: Exception) {} } }
+        val l = db.local(cid)?.takeIf { !it.own && !it.complete } ?: return
+        val item = itemFor(cid)
+        // Même découpage (seule la taille était fausse) : les morceaux déjà reçus restent bons.
+        val keep = item != null && item.pieceSize == bad.pieceSize && item.pieces == bad.pieces
+        if (!keep) l.path?.let { File(it).delete() }
+        if (item == null) { db.removeLocal(cid); progress.value = progress.value - cid; return }
+        val nl = l.copy(size = item.size, pieces = item.pieces, bits = if (keep) l.bits else ByteArray((item.pieces + 7) / 8))
+        db.saveLocal(nl)
+        if (!nl.paused) resume(nl, item)
+    }
 
     /**
      * Le catalogue affiché : une ligne par contenu (doublons réunis), sans les fichiers masqués ni ceux d'auteurs bloqués.
@@ -154,7 +190,8 @@ class Library(private val ctx: Context, private val core: MeshCore) {
         val byCid = allItems().filter { it.forCid == null && visible(it, m, contacts) }.groupBy { it.cid }
         val linked = core.connectedPeerIds()
         return byCid.filterKeys { !m.isHidden(it) }.map { (cid, l) ->
-            val first = l.minBy { it.time }
+            // Ma propre fiche d'abord (je vois et je change ma portée), sinon la fiche suivie pour la réception.
+            val first = l.firstOrNull { it.author == me.id } ?: itemFor(cid)?.takeIf { f -> l.any { it.recordId == f.recordId } } ?: l.minBy { it.time }
             LibEntry(first, locals[cid], sourcesFor(cid, linked).size, l.filter { it.recordId != first.recordId }.map { it.authorName }.distinct())
         }.sortedByDescending { it.item.time }
     }
@@ -209,7 +246,7 @@ class Library(private val ctx: Context, private val core: MeshCore) {
         if (size > MAX_FILE_BYTES) return "Fichier trop gros (8 Go au maximum)"
         if (forCid != null && size > SUB_MAX_BYTES) return "Fichier de sous-titres trop gros (2 Mo au maximum)"
         val mime = ctx.contentResolver.getType(uri) ?: "application/octet-stream"
-        val p = if (size <= 1_073_741_824L) 262_144 else 1_048_576
+        val p = pieceSizeFor(size)
         val np = ((size + p - 1) / p).toInt()
         val hl = ByteArrayOutputStream(np * 32)
         val shortTitle = title.trim().take(120).ifBlank { name }
@@ -235,19 +272,15 @@ class Library(private val ctx: Context, private val core: MeshCore) {
         val cid = Hex.enc(Crypto.sha256(hashes).copyOfRange(0, 16))
         File(dir, "$cid.hl").writeBytes(hashes)
         val existingLocal = db.local(cid)
-        if (existingLocal?.own == true) return "Ce fichier est déjà dans ta bibliothèque"
+        // Déjà à moi seulement si ma fiche existe aussi (sinon : fichier « fantôme » sans fiche, on refait la fiche).
+        if (existingLocal?.own == true && itemsOf(cid).any { it.author == me.id }) return "Ce fichier est déjà dans ta bibliothèque"
         // Ma copie reçue de ce fichier est remplacée par mon original (même contenu) : la place est libérée.
-        if (existingLocal != null) { active.remove(cid)?.let { d -> synchronized(d) { try { d.raf.close() } catch (_: Exception) {} } }; existingLocal.path?.let { File(it).delete() } }
+        if (existingLocal != null && !existingLocal.own) { active.remove(cid)?.let { d -> synchronized(d) { try { d.raf.close() } catch (_: Exception) {} } }; existingLocal.path?.let { File(it).delete() } }
         db.saveLocal(LibLocal(cid, null, uri.toString(), size, np, ByteArray(0), true, System.currentTimeMillis(), false))
-        val existing = itemsOf(cid).filter { it.scope == LibScope.ALL || it.author == me.id }.minByOrNull { it.time }
-        if (existing != null) {
-            announceHaveSoon()
-            return when {
-                existing.author == me.id -> "Ce fichier est déjà dans ta bibliothèque"
-                sc == LibScope.PRIVATE -> "Ajouté. Ce fichier est déjà dans la Bibliothèque de tout le monde (partagé par ${existing.authorName})."
-                else -> "Ce fichier existe déjà dans la Bibliothèque (partagé par ${existing.authorName}) : ton téléphone le partage aussi maintenant."
-            }
-        }
+        if (itemsOf(cid).any { it.author == me.id }) { announceHaveSoon(); return "Ce fichier est déjà dans ta bibliothèque" }
+        // Quelqu'un d'autre le partage déjà : je fais quand même ma fiche (si la sienne est retirée, mon fichier ne reste
+        // pas sans fiche ; et si je l'ajoute en privé, ma fiche privée dit à mon téléphone de ne pas le donner).
+        val existing = itemsOf(cid).filter { it.scope == LibScope.ALL }.minByOrNull { it.time }
         val thumb = if (forCid != null) null else try { Thumbs.make(ctx, uri, mime) } catch (e: Exception) { null }
         val data = JSONObject().put("cid", cid).put("n", shortTitle).put("c", cat).put("s", size).put("p", p).put("np", np).put("m", mime)
             .put("f", name.take(120)).put("ds", desc.trim().take(600)).put("a", me.id).put("an", me.name).put("t", System.currentTimeMillis()).put("sc", sc)
@@ -257,6 +290,8 @@ class Library(private val ctx: Context, private val core: MeshCore) {
         db.saveRecord(rec)
         if (sc != LibScope.PRIVATE) spread(listOf(rec), except = null)
         announceHaveSoon()
+        if (existing != null) return if (sc == LibScope.PRIVATE) "Ajouté à ta bibliothèque (privé). Ce fichier est aussi dans la Bibliothèque de tout le monde (partagé par ${existing.authorName}) : ton téléphone ne le donne pas."
+            else "Ce fichier existe déjà dans la Bibliothèque (partagé par ${existing.authorName}) : ton téléphone le partage aussi maintenant."
         if (forCid != null) return "Sous-titres partagés avec la vidéo"
         return when (sc) { LibScope.PRIVATE -> "Ajouté à ta bibliothèque (privé)"; LibScope.CONTACTS -> "Partagé avec tes contacts"; else -> "Partagé avec tout le monde" }
     }
@@ -274,8 +309,9 @@ class Library(private val ctx: Context, private val core: MeshCore) {
         val old = itemsOf(cid).firstOrNull { it.author == me.id } ?: return
         if (old.scope == sc) return
         val d = LibRecords.data(db.record(old.recordId) ?: return).put("sc", sc).put("t", System.currentTimeMillis())
-        // Le fichier quitte « Tout le monde » : un retrait signé efface l'ancienne fiche publique chez les voisins
-        // (sinon ils la gardent, la renvoient, et le fichier redevient public).
+        // Le fichier quitte « Tout le monde » : un retrait signé efface l'ancienne fiche publique chez les voisins qui
+        // n'ont pas le fichier (sinon ils la renvoient et le fichier redevient public). Comme sur Internet, ceux qui
+        // l'ont déjà en entier le gardent, avec sa fiche.
         val now = maxOf(System.currentTimeMillis(), old.time + 1)
         if (old.scope == LibScope.ALL) { val del = LibRecords.make("del", JSONObject().put("a", me.id).put("cid", cid).put("t", now), me.sigPriv, me.sigPub); if (db.saveRecord(del)) spread(listOf(del), except = null) }
         d.put("t", now + 1)
@@ -322,6 +358,8 @@ class Library(private val ctx: Context, private val core: MeshCore) {
         old.forEach { db.removeRecord(it.first) }
         return true
     }
+    /** Heure d'une nouvelle version à moi : toujours après ma version d'avant, même si l'horloge du téléphone a reculé. */
+    fun nextTime(kind: String, subject: String, floor: Long): Long = maxOf(floor, (db.versions(kind, subject, me.id).maxOfOrNull { it.second } ?: 0L) + 1)
     /** Publie une fiche que je viens de signer : enregistrée chez moi et donnée aux voisins. */
     fun publish(r: LibRecord): Boolean { val ok = saveVersioned(r); if (ok) spread(listOf(r), except = null); return ok }
 
@@ -365,6 +403,8 @@ class Library(private val ctx: Context, private val core: MeshCore) {
             if (db.saveRecord(del)) spread(listOf(del), except = null)
         }
         if (l?.own == true || mine.all { it.scope == LibScope.PRIVATE }) mine.forEach { db.removeRecord(it.recordId); itemCache.remove(it.recordId) }
+        // Je n'ai plus le fichier : les fiches que leur auteur avait retirées (gardées tant que je l'avais) partent aussi.
+        dropRetracted(cid)
         progress.value = progress.value - cid
         announceHaveSoon()
     }
@@ -380,6 +420,8 @@ class Library(private val ctx: Context, private val core: MeshCore) {
             val d = Dl(item, raf, bits, hlFile.takeIf { it.exists() }?.readBytes()?.takeIf { it.size == item.pieces * 32 })
             d.have = (0 until item.pieces).count { d.has(it) }
             active[l.cid] = d
+            // Tous les morceaux sont là mais le fichier n'avait pas été marqué complet (appli coupée au mauvais moment) : on termine.
+            if (d.have >= item.pieces) finish(l.cid, d)
         } catch (e: Exception) { Log.w(tag, "reprise ${l.cid}", e) }
     }
     private fun resumeDownloads() {
@@ -458,9 +500,11 @@ class Library(private val ctx: Context, private val core: MeshCore) {
             val hl = d.hl ?: return
             if (i < 0 || i >= d.item.pieces || d.has(i)) { d.inflight.remove(i)?.let { dec(it.first) }; return }
             val expected = if (i == d.item.pieces - 1) (d.item.size - i.toLong() * d.item.pieceSize).toInt() else d.item.pieceSize
-            val ok = data.size == expected && Crypto.sha256(data).contentEquals(hl.copyOfRange(i * 32, i * 32 + 32))
+            val hashOk = Crypto.sha256(data).contentEquals(hl.copyOfRange(i * 32, i * 32 + 32))
+            val ok = data.size == expected && hashOk
             d.inflight.remove(i)?.let { dec(it.first) }
-            if (!ok) { Log.w(tag, "morceau $i faux de $from"); return }
+            // Bonne empreinte mais pas la taille annoncée : c'est la fiche qui ment, pas le voisin.
+            if (!ok) { Log.w(tag, "morceau $i faux de $from"); if (hashOk) scope.launch { dropLying(cid, d.item) }; return }
             if (!active.containsKey(cid)) return // mis en pause ou supprimé pendant la vérification
             d.raf.seek(i.toLong() * d.item.pieceSize); d.raf.write(data)
             d.bits[i / 8] = (d.bits[i / 8].toInt() or (1 shl (i % 8))).toByte()
@@ -594,9 +638,12 @@ class Library(private val ctx: Context, private val core: MeshCore) {
         "item" -> when (h.scope) {
             LibScope.PRIVATE -> false
             LibScope.CONTACTS -> h.author == me.id && msgDb.contact(peerId)?.accepted == true
-            else -> !m.isHidden(h.subject) && !m.isBanned(h.author)
+            // Une fiche retirée par son auteur, que je garde avec ma copie, n'est plus proposée : les autres la refuseraient à chaque fois.
+            else -> !m.isHidden(h.subject) && !m.isBanned(h.author) && (h.author == me.id || db.record(h.id)?.let { r -> db.versions("del", h.subject, h.author).none { it.second >= r.time } } != false)
         }
-        "page", "post", "com" -> !m.isHidden(h.subject) && !m.isBanned(h.author)
+        "page", "post", "com", "ad", "poi", "skill" -> !m.isHidden(h.subject) && !m.isBanned(h.author)
+        // Les décisions d'un modérateur renvoyé ne circulent plus.
+        "mod" -> h.author == LibRecords.ADMIN_ID || !m.isRevoked(h.author)
         else -> true
     }
     private fun pushable(r: LibRecord, peerId: String, m: ModState) = pushable(LibRecordHead(r.id, r.kind, r.subject, r.author, r.scope), peerId, m)
@@ -681,11 +728,31 @@ class Library(private val ctx: Context, private val core: MeshCore) {
     }
 
     private val QUARTIER_KINDS = setOf("ad", "poi", "skill")
-    /** Un auteur a retiré son fichier : sa fiche disparaît ici, et la copie reçue aussi si plus personne ne le propose. */
+    /**
+     * Un auteur a retiré son fichier. Comme sur Internet : si j'ai déjà le fichier en entier, je le garde avec sa fiche
+     * (il reste lisible et je peux continuer à le donner). Sinon sa fiche disparaît d'ici, avec la réception commencée.
+     */
     private fun retract(del: LibRecord) {
         val cid = del.subject
-        itemsOf(cid).filter { it.author == del.author && it.time <= del.time }.forEach { db.removeRecord(it.recordId); itemCache.remove(it.recordId) }
-        if (itemsOf(cid).isEmpty() && db.local(cid)?.own == false) remove(cid)
+        if (db.local(cid)?.let { it.complete || it.own } == true) return
+        dropRetracted(cid)
+        if (itemsOf(cid).isEmpty() && db.local(cid) != null) remove(cid)
+    }
+    /**
+     * Enlève d'ici les fiches de ce contenu retirées par leur auteur (à appeler seulement quand je n'ai pas le fichier en entier).
+     * S'il ne reste aucune fiche d'une vidéo, ses sous-titres que je n'ai pas partent avec elle.
+     */
+    private fun dropRetracted(cid: String) {
+        val gone = itemsOf(cid).filter { i -> db.versions("del", cid, i.author).any { it.second >= i.time } }
+        if (gone.isEmpty()) return
+        gone.forEach { db.removeRecord(it.recordId); itemCache.remove(it.recordId) }
+        if (itemsOf(cid).isNotEmpty()) return
+        for (s in allItems().filter { it.forCid == cid }) {
+            val sl = db.local(s.cid)
+            if (sl != null && (sl.complete || sl.own)) continue
+            db.removeRecord(s.recordId); itemCache.remove(s.recordId)
+            if (sl != null) remove(s.cid)
+        }
     }
     /** Ce téléphone partage-t-il lui-même un fichier de ce nom ? (pour l'appli CoMaps mise par le serveur) */
     fun sharesOwnFile(fileName: String): Boolean = fileName.isNotBlank() && db.locals().any { it.own && Uri.decode(it.uri ?: "").endsWith("/$fileName") }
@@ -702,7 +769,11 @@ class Library(private val ctx: Context, private val core: MeshCore) {
             if (r.kind == "item" && r.scope == LibScope.CONTACTS && r.author != peerId) continue
             // Auteur bloqué par la modération : ses annonces, points et fiches ne sont ni gardés ni relayés.
             if (r.kind in QUARTIER_KINDS && mod().isBanned(r.author)) continue
-            // Fichier retiré par son auteur : sa fiche d'avant le retrait n'est plus acceptée.
+            // Modérateur renvoyé par le super admin : ses décisions ne sont plus acceptées, quelle que soit l'heure qu'il y
+            // écrit (il pourrait la reculer pour faire croire qu'elles datent de son mandat).
+            if (r.kind == "mod" && r.author != LibRecords.ADMIN_ID && mod().isRevoked(r.author)) continue
+            // Fichier retiré par son auteur : sa fiche d'avant le retrait n'est plus acceptée (une fiche déjà gardée ici,
+            // parce que j'ai le fichier, n'est pas touchée : cette règle ne regarde que les fiches qui arrivent).
             if (r.kind == "item" && db.versions("del", r.subject, r.author).any { it.second >= r.time }) continue
             if (saveVersioned(r)) {
                 fresh.add(r)
@@ -746,8 +817,12 @@ class Library(private val ctx: Context, private val core: MeshCore) {
     private fun canServe(cid: String, peerId: String): Boolean {
         val m = mod()
         if (m.isHidden(cid)) return false
-        val items = itemsOf(cid)
+        // Une fiche retirée par son auteur (ou repassée en privé) : je garde ma copie, mais je ne la redonne plus à personne.
+        val items = itemsOf(cid).filter { i -> i.author == me.id || db.versions("del", cid, i.author).none { it.second >= i.time } }
         if (items.isEmpty()) return false
+        // Ma propre fiche est privée : je ne le donne à personne, même si quelqu'un d'autre le partage à tout le monde.
+        val mine = items.filter { it.author == me.id }
+        if (mine.isNotEmpty() && mine.all { it.scope == LibScope.PRIVATE }) return false
         // Public (au moins une fiche « Tout le monde » d'un auteur non bloqué) : tout le monde peut le récupérer.
         if (items.any { it.scope == LibScope.ALL && !m.isBanned(it.author) }) return true
         // « Mes contacts » : seulement moi, l'auteur, à mes contacts.
@@ -796,11 +871,16 @@ class Library(private val ctx: Context, private val core: MeshCore) {
             }
             "hl" -> {
                 val d = active[id] ?: return true
+                var lie = false
                 synchronized(d) {
-                    if (d.hl == null && bin.size == d.item.pieces * 32 && Hex.enc(Crypto.sha256(bin).copyOfRange(0, 16)) == id) {
-                        d.hl = bin; try { File(dir, "$id.hl").writeBytes(bin) } catch (_: Exception) {}
+                    // L'identifiant du contenu est l'empreinte de cette liste : si elle colle, la liste est la vraie.
+                    if (d.hl == null && bin.isNotEmpty() && Hex.enc(Crypto.sha256(bin).copyOfRange(0, 16)) == id) {
+                        try { File(dir, "$id.hl").writeBytes(bin) } catch (_: Exception) {}
+                        if (bin.size == d.item.pieces * 32) d.hl = bin else lie = true
                     }
                 }
+                // La vraie liste n'a pas le nombre de morceaux de la fiche suivie : cette fiche est fausse.
+                if (lie) scope.launch { dropLying(id, d.item) }
             }
             "bits?" -> scope.launch(serveDispatcher) {
                 val l = db.local(id) ?: return@launch

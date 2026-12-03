@@ -143,11 +143,17 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "proximo.db",
         writableDatabase.delete("contacts", "id=?", arrayOf(id)); writableDatabase.delete("messages", "chat=?", arrayOf(id)); bump()
     }
     // ---------- réactions ----------
-    /** Une réaction par personne et par message (la nouvelle remplace l'ancienne). */
-    fun setReaction(chat: String, mid: String, sender: String, emoji: String) {
-        writableDatabase.execSQL("INSERT OR REPLACE INTO reactions VALUES(?,?,?,?,?)", arrayOf(chat, mid, sender, emoji, System.currentTimeMillis())); bump()
+    /**
+     * Une réaction par personne et par message : la plus récente gagne, d'après l'heure signée par l'expéditeur (« t »),
+     * pas d'après l'ordre d'arrivée (un vieux vote arrivé en retard ne remplace pas le nouveau). Rend faux si elle est ignorée.
+     */
+    @Synchronized fun setReaction(chat: String, mid: String, sender: String, emoji: String, t: Long = System.currentTimeMillis()): Boolean {
+        val old = q("SELECT t FROM reactions WHERE mid=? AND sender=?", mid, sender) { it.getLong(0) }.firstOrNull()
+        if (old != null && !newerReaction(t, old)) return false
+        writableDatabase.execSQL("INSERT OR REPLACE INTO reactions VALUES(?,?,?,?,?)", arrayOf(chat, mid, sender, emoji, t)); bump()
+        return true
     }
-    /** Réactions d'une discussion : identifiant du message -> émojis, dans l'ordre d'arrivée. */
+    /** Réactions d'une discussion : identifiant du message -> émojis, de la plus ancienne à la plus récente. */
     fun reactions(chat: String): Map<String, List<String>> =
         q("SELECT mid, emoji FROM reactions WHERE chat=? ORDER BY t", chat) { it.getString(0) to it.getString(1) }.groupBy({ it.first }, { it.second })
     /** Ma réaction à chaque message de la discussion (pour montrer mon vote dans un sondage). */
@@ -381,5 +387,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "proximo.db",
         @Volatile private var inst: Db? = null
         fun get(ctx: Context): Db = inst ?: synchronized(this) { inst ?: Db(ctx.applicationContext).also { inst = it } }
         fun jsonObj(s: String): JSONObject = try { JSONObject(s) } catch (e: Exception) { JSONObject() }
+        /** Une réaction écrite à « t » remplace celle écrite à « old » si elle est plus récente, ou si l'ancienne heure était fausse (dans le futur : horloge corrigée depuis). */
+        fun newerReaction(t: Long, old: Long): Boolean { val limit = System.currentTimeMillis() + 300_000L; return t > old || (old > limit && t <= limit) }
     }
 }

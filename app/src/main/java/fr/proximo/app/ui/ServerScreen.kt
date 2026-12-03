@@ -49,7 +49,8 @@ fun ServerScreen(onBack: () -> Unit) {
     val st by stateFlow.collectAsState()
     val on = remember(tick) { settings.serverMode }
     val autoFetch = remember(tick) { settings.serverAutoFetch }
-    val url = st.addresses.firstOrNull()?.let { "http://${it.second}:${st.port}" }
+    // L'adresse à donner (QR code, aide CoMaps) : jamais celle du Wi-Fi direct, que les autres téléphones ne peuvent pas joindre.
+    val url = st.addresses.firstOrNull { it.first != fr.proximo.app.library.QuarterServer.P2P_LABEL }?.let { "http://${it.second}:${st.port}" }
 
     Column(Modifier.fillMaxSize().background(Px.Bg)) {
         ScreenHeader("Serveur de quartier", onBack)
@@ -103,7 +104,7 @@ fun ServerScreen(onBack: () -> Unit) {
                 Card {
                     Column(Modifier.padding(16.dp, 10.dp)) {
                         if (st.addresses.isEmpty()) Text("Pas encore de réseau : crée le Wi-Fi du quartier ou connecte ce téléphone à un Wi-Fi.", color = Px.Warn, fontSize = 13.sp)
-                        st.addresses.forEach { (label, ip) -> Text("$label : http://$ip:${st.port}", color = Color.White, fontSize = 15.sp, modifier = Modifier.padding(vertical = 2.dp)) }
+                        st.addresses.forEach { (label, ip) -> val p2p = label == fr.proximo.app.library.QuarterServer.P2P_LABEL; Text("$label : http://$ip:${st.port}", color = if (p2p) Px.Muted else Color.White, fontSize = if (p2p) 12.sp else 15.sp, modifier = Modifier.padding(vertical = 2.dp)) }
                         if (url != null) {
                             val urlQr by produceState<android.graphics.Bitmap?>(null, url) { value = withContext(Dispatchers.Default) { qrBitmap(url) } }
                             QrBox(urlQr, "Scanne pour ouvrir la page du quartier")

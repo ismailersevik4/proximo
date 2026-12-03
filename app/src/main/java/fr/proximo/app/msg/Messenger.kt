@@ -41,7 +41,7 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class Messenger(private val ctx: Context, private val core: MeshCore) {
     init {
-        // L'appli s'est arrêtée pendant la sonnerie d'un wizz : le volume d'alarme est remis comme il était.
+        // L'appli s'est arrêtée pendant la sonnerie d'un wizz ou la sirène d'un SOS : le volume d'alarme est remis comme il était.
         try {
             val v = Settings.get(ctx).wizzRestoreVolume
             if (v >= 0) { (ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager)?.setStreamVolume(AudioManager.STREAM_ALARM, v, 0); Settings.get(ctx).wizzRestoreVolume = -1 }
@@ -110,7 +110,7 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
     private val wantContact = ConcurrentHashMap.newKeySet<String>()
     /** Discussion ouverte à l'écran (pas de notification pour elle). */
     @Volatile var openChat: String? = null
-        set(v) { field = v; if (v != null) try { NotificationManagerCompat.from(ctx).cancel(v.hashCode()) } catch (_: Exception) {} } // discussion ouverte : sa notification s'en va
+        set(v) { field = v; if (v != null) try { NotificationManagerCompat.from(ctx).cancel(v.hashCode()); if (v == Db.ALL) { sosNotifs.forEach { NotificationManagerCompat.from(ctx).cancel(it) }; sosNotifs.clear() } } catch (_: Exception) {} } // discussion ouverte : sa notification s'en va
     /** La discussion est-elle vraiment sous les yeux de l'utilisateur ? (ouverte ET appli au premier plan, écran allumé) */
     private fun isShowing(chat: String) = openChat == chat && MainActivity.isForeground
     /** Dernier événement à afficher en bandeau (ex. demande de contact). Le numéro évite qu'un même texte répété soit ignoré. */
@@ -172,14 +172,37 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
     val myId: String get() = me.id
 
     // ---------- sirène SOS ----------
+    /** Numéros des notifications de SOS affichées (une par personne) : elles s'en vont quand on ouvre « Tout le monde ». */
+    private val sosNotifs: MutableSet<Int> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     @Volatile private var sirenUntil = 0L
     private val sirenRunning = java.util.concurrent.atomic.AtomicBoolean(false)
     private val sirenTimes = java.util.concurrent.CopyOnWriteArrayList<Long>()
     private val lastSiren = java.util.concurrent.ConcurrentHashMap<String, Long>()
-    /** Sirène d'un SOS : 15 secondes sur le volume des alarmes (elle sonne même en mode silencieux). Une par personne toutes les 2 minutes. */
+    // Volume d'alarme partagé entre le wizz et la sirène : le vrai volume d'avant est noté une seule fois (sur disque,
+    // au cas où l'appli s'arrête en pleine sonnerie) et remis quand plus rien ne sonne. L'un ne prend jamais le volume monté par l'autre pour « l'ancien ».
+    private val alarmLock = Any()
+    private var alarmUsers = 0
+    private fun raiseAlarm(am: AudioManager?, want: (Int) -> Int) { synchronized(alarmLock) {
+        alarmUsers++
+        try {
+            if (am != null) {
+                val cur = am.getStreamVolume(AudioManager.STREAM_ALARM); val w = want(am.getStreamMaxVolume(AudioManager.STREAM_ALARM))
+                if (cur < w) { if (settings.wizzRestoreVolume < 0) settings.wizzRestoreVolume = cur; am.setStreamVolume(AudioManager.STREAM_ALARM, w, 0) }
+            }
+        } catch (e: Exception) { Log.w(tag, "volume alarme", e) }
+    } }
+    private fun releaseAlarm(am: AudioManager?) { synchronized(alarmLock) {
+        alarmUsers = (alarmUsers - 1).coerceAtLeast(0)
+        if (alarmUsers == 0) {
+            val v = settings.wizzRestoreVolume
+            if (v >= 0) { try { am?.setStreamVolume(AudioManager.STREAM_ALARM, v, 0) } catch (_: Exception) {}; settings.wizzRestoreVolume = -1 }
+        }
+    } }
+
+    /** Sirène d'un SOS : 15 secondes sur le volume des alarmes (elle sonne même en mode silencieux). Une par personne toutes les 2 minutes. Réglage « Sirène des SOS ». */
     private fun siren(from: String) {
         val now = System.currentTimeMillis()
-        if (settings.relayMode || now - (lastSiren[from] ?: 0L) < 120_000) return
+        if (!settings.sosSiren || settings.relayMode || now - (lastSiren[from] ?: 0L) < 120_000) return
         // Une seule sirène à la fois (deux en même temps se rendraient un mauvais volume), et 3 au plus en 10 minutes.
         sirenTimes.removeAll { now - it > 600_000 }
         if (sirenTimes.size >= 3 || !sirenRunning.compareAndSet(false, true)) return
@@ -187,17 +210,16 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
         // Proximo déjà ouvert sous les yeux : 4 secondes suffisent, l'alerte est à l'écran.
         lastSiren[from] = now; sirenUntil = now + if (fr.proximo.app.MainActivity.isForeground) 4_000 else 15_000
         Thread {
-            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            val old = try { am.getStreamVolume(AudioManager.STREAM_ALARM) } catch (e: Exception) { -1 }
+            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             var tg: ToneGenerator? = null
+            raiseAlarm(am) { max -> max }
             try {
-                try { am.setStreamVolume(AudioManager.STREAM_ALARM, am.getStreamMaxVolume(AudioManager.STREAM_ALARM), 0) } catch (_: Exception) {}
                 tg = ToneGenerator(AudioManager.STREAM_ALARM, 100)
                 var high = true
                 while (System.currentTimeMillis() < sirenUntil) { tg.startTone(if (high) ToneGenerator.TONE_CDMA_HIGH_L else ToneGenerator.TONE_CDMA_LOW_L, 450); high = !high; Thread.sleep(470) }
             } catch (e: Exception) { Log.w(tag, "sirène", e) } finally {
                 try { tg?.release() } catch (_: Exception) {}
-                if (old >= 0) try { am.setStreamVolume(AudioManager.STREAM_ALARM, old, 0) } catch (_: Exception) {}
+                releaseAlarm(am)
                 sirenRunning.set(false)
             }
         }.start()
@@ -216,10 +238,10 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
         scope.launch { try { sendMessageNow(chat, kind, body, blob, flags, ttl) } catch (e: Exception) { Log.e(tag, "envoi", e); event("Envoi impossible : ${e.message}") } }
     }
 
-    private fun sendMessageNow(chat: String, kind: String, body: String, blob: ByteArray?, flags: Int, ttl: Int) {
+    /** Rend faux si le message n'a pas pu être fabriqué (contact inconnu). « time » = l'heure signée dans le message. */
+    private fun sendMessageNow(chat: String, kind: String, body: String, blob: ByteArray?, flags: Int, ttl: Int, time: Long = System.currentTimeMillis()): Boolean {
         val fid = Frame.newId()
         val mid = Hex.enc(fid)
-        val time = System.currentTimeMillis()
         // Un contact passe toujours avant un groupe : une discussion privée ne peut jamais partir vers un groupe du même identifiant.
         val contact = if (chat == Db.ALL) null else db.contact(chat) ?: cards[chat]?.let { Contact(it.id, it.name, it.dhPub, it.sigPub, 0, 0, 0) }
         val group = if (chat == Db.ALL || contact != null) null else db.group(chat)
@@ -239,7 +261,7 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
             }
             else -> {
                 val c = contact
-                if (c == null) { event("Impossible d'écrire : contact inconnu"); return }
+                if (c == null) { event("Impossible d'écrire : contact inconnu"); return false }
                 val to = Hex.dec(c.id)
                 Frame(Frame.DM, ttl, 0, flags, fid, core.myIdBytes(), to, Crypto.sealFor(c.dhPub, inner, fid + core.myIdBytes() + to))
             }
@@ -248,6 +270,7 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
         // L'invitation de groupe est une trame technique : elle ne s'affiche pas comme un message (elle montrait la clé du groupe en clair).
         if (kind != GINV && kind != GBYE && kind != Message.REACT && kind != Message.GAME) db.saveMessage(Message(mid, chat, me.id, true, kind, body, file, time, Message.PENDING, true, ""))
         frame?.let { core.send(it) }
+        return true
     }
 
     /** Payload en clair : [longueur json (2)][json][fichier]. Le json est signé par l'émetteur. */
@@ -386,12 +409,14 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
     fun react(chat: String, target: Message, emoji: String) {
         scope.launch {
             try {
-                db.setReaction(chat, target.mid, me.id, emoji)
-                sendMessageNow(chat, Message.REACT, "$emoji « ${cut(previewOf(target), 30)} »" + hide(target.mid.take(8)), null, 0, Frame.DEFAULT_TTL)
+                // Ma réaction n'est notée qu'une fois le message vraiment parti, avec la même heure que celle signée dedans.
+                val t = System.currentTimeMillis()
+                if (sendMessageNow(chat, Message.REACT, "$emoji « ${cut(previewOf(target), 30)} »" + hide(target.mid.take(8)), null, 0, Frame.DEFAULT_TTL, t)) db.setReaction(chat, target.mid, me.id, emoji, t)
             } catch (e: Exception) { Log.e(tag, "réaction", e) }
         }
     }
-    private fun onReaction(chat: String, from: String, senderName: String, body: String) {
+    /** « t » = l'heure signée par l'expéditeur : entre deux réactions (ou votes) de la même personne, la plus récente gagne, quel que soit l'ordre d'arrivée. */
+    private fun onReaction(chat: String, from: String, senderName: String, body: String, t: Long) {
         val prefix = unhide(body) ?: return
         val emoji = body.substringBefore(' ').take(8)
         if (emoji.isBlank()) return
@@ -399,10 +424,11 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
         if (target == null) {
             // Le message visé n'est pas encore arrivé (les plus récents voyagent en premier) : la réaction ou le vote attend.
             val key = "rx:$chat:$prefix"; val o = Db.jsonObj(db.kv(key) ?: "")
-            if (o.length() < 200) db.kv(key, o.put(from, emoji).toString())
+            val old = o.optJSONObject(from)?.optLong("t") ?: if (o.has(from)) 1L else null
+            if ((old != null && Db.newerReaction(t, old)) || (old == null && o.length() < 200)) db.kv(key, o.put(from, JSONObject().put("e", emoji).put("t", t)).toString())
             return
         }
-        db.setReaction(chat, target.mid, from, emoji)
+        if (!db.setReaction(chat, target.mid, from, emoji, t)) return // une réaction plus récente de la même personne est déjà là
         // Un vote de sondage reste discret : pas de notification avec le nom et le choix.
         if (target.kind == Message.POLL && emoji in POLL_KEYS) return
         if (target.mine && !isShowing(chat)) notify(senderName, "$emoji à ton message : ${cut(previewOf(target), 40)}", chat, false, silent = true)
@@ -815,7 +841,9 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
         if (kind == Message.SOS) {
             store(f, Db.ALL, from, name, inn, Message.SOS)
             val o = Db.jsonObj(inn.json.optString("b"))
-            notify("🆘 SOS de $name", o.optString("t", "Besoin d'aide !"), Db.ALL, true)
+            // Sa propre notification (une par personne) : un message de « Tout le monde » ne la remplace pas, et elle ouvre quand même « Tout le monde ».
+            val nid = "sos:$from".hashCode(); sosNotifs.add(nid)
+            notify("🆘 SOS de $name", o.optString("t", "Besoin d'aide !"), Db.ALL, true, id = nid)
             // Un SOS tout frais déclenche la sirène ; un vieux SOS arrivé en retard se contente du bip.
             if (kotlin.math.abs(System.currentTimeMillis() - inn.json.optLong("t", System.currentTimeMillis())) < 15 * 60_000L) siren(from)
         } else store(f, Db.ALL, from, name, inn, kind)
@@ -841,7 +869,7 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
         if (db.message(mid) != null) return
         val body = inn.json.optString("b")
         // Une réaction s'accroche au message visé : elle n'est pas enregistrée comme un message.
-        if (kind == Message.REACT) { onReaction(chat, from, senderName, body); return }
+        if (kind == Message.REACT) { onReaction(chat, from, senderName, body, inn.json.optLong("t", System.currentTimeMillis())); return }
         // Un coup de jeu va à sa partie (jamais dans « Tout le monde »).
         if (kind == Message.GAME) { if (chat != Db.ALL) inn.blob?.let { fr.proximo.app.mesh.MeshService.instance?.games?.onMessage(chat, from, senderName, it) }; return }
         val file = inn.blob?.let { saveBlob(mid, kind, it) }
@@ -852,7 +880,7 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
         val sentAt = inn.json.optLong("t", now).coerceAtMost(now)
         db.saveMessage(Message(mid, chat, from, false, kind, body, file, sentAt, Message.DELIVERED, isOpen, route, senderName, now))
         // Réactions et votes arrivés avant ce message : ils s'y accrochent maintenant.
-        try { val key = "rx:$chat:${mid.take(8)}"; db.kv(key)?.takeIf { it.length > 2 }?.let { w -> val o = Db.jsonObj(w); o.keys().forEach { s -> db.setReaction(chat, mid, s, o.optString(s)) }; db.kv(key, "") } } catch (_: Exception) {}
+        try { val key = "rx:$chat:${mid.take(8)}"; db.kv(key)?.takeIf { it.length > 2 }?.let { w -> val o = Db.jsonObj(w); o.keys().forEach { s -> val r = o.optJSONObject(s); if (r != null) db.setReaction(chat, mid, s, r.optString("e"), r.optLong("t")) else db.setReaction(chat, mid, s, o.optString(s), 1L) }; db.kv(key, "") } } catch (_: Exception) {}
         val late = now - sentAt > 3600_000L
         db.touchContact(from)
         // Discussion privée sous mes yeux : le message est lu tout de suite, l'expéditeur le saura.
@@ -901,16 +929,8 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
         if (inCall) return
         if (wizzRinging) return
         wizzRinging = true
-        var restore: Int? = null
-        try {
-            // Volume d'alarme trop bas ou à zéro : on le remonte le temps du wizz, puis on le remet comme avant.
-            if (am != null) {
-                val max = am.getStreamMaxVolume(AudioManager.STREAM_ALARM)
-                val cur = am.getStreamVolume(AudioManager.STREAM_ALARM)
-                val want = (max * 7 + 9) / 10
-                if (cur < want) { settings.wizzRestoreVolume = cur; am.setStreamVolume(AudioManager.STREAM_ALARM, want, 0); restore = cur }
-            }
-        } catch (e: Exception) { Log.w(tag, "volume wizz", e) }
+        // Volume d'alarme trop bas ou à zéro : on le remonte le temps du wizz, puis on le remet comme avant.
+        raiseAlarm(am) { max -> (max * 7 + 9) / 10 }
         var tg: ToneGenerator? = null
         try { tg = ToneGenerator(AudioManager.STREAM_ALARM, 100) } catch (e: Exception) { Log.w(tag, "son wizz", e) }
         // Deux rafales de quatre notes rapides, calées sur la vibration.
@@ -920,8 +940,7 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
         if (gen != null) starts.forEachIndexed { i, t -> mainHandler.postDelayed({ try { gen.startTone(notes[i % notes.size], if (i % 4 == 3) 380 else 120) } catch (_: Exception) {} }, t) }
         mainHandler.postDelayed({
             try { gen?.release() } catch (_: Exception) {}
-            try { restore?.let { am?.setStreamVolume(AudioManager.STREAM_ALARM, it, 0) } } catch (_: Exception) {}
-            settings.wizzRestoreVolume = -1
+            releaseAlarm(am)
             wizzRinging = false
         }, 2400)
     }
@@ -937,7 +956,7 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
     }
 
     // ---- notifications et sons ----
-    private fun notify(title: String, text: String, chat: String, sos: Boolean, silent: Boolean = false) {
+    private fun notify(title: String, text: String, chat: String, sos: Boolean, silent: Boolean = false, id: Int = chat.hashCode()) {
         if (settings.relayMode) return // relais fixe : ce téléphone ne sonne pas et n'affiche rien
         try {
             val i = Intent(ctx, MainActivity::class.java).putExtra("chat", chat).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -948,7 +967,7 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
                 .setCategory(if (sos) NotificationCompat.CATEGORY_ALARM else NotificationCompat.CATEGORY_MESSAGE)
                 .setSilent(silent || (!settings.sounds && !sos))
                 .build()
-            NotificationManagerCompat.from(ctx).notify(chat.hashCode(), n)
+            NotificationManagerCompat.from(ctx).notify(id, n)
         } catch (e: SecurityException) { Log.w(tag, "notification refusée") }
         if (sos) beep(AudioManager.STREAM_ALARM, ToneGenerator.TONE_CDMA_EMERGENCY_RINGBACK, 2500)
     }

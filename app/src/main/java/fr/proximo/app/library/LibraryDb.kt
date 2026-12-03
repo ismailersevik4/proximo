@@ -45,9 +45,9 @@ class LibraryDb private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "libra
     val changes = MutableStateFlow(0L)
     fun bump() { changes.update { it + 1 } }
     /** Change seulement quand les fiches changent (pas à chaque fichier reçu) : les caches du catalogue s'appuient dessus. */
-    @Volatile var recordTick = 0L
-        private set
-    private fun bumpRecords() { recordTick++; bump() }
+    private val tick = java.util.concurrent.atomic.AtomicLong()
+    val recordTick: Long get() = tick.get()
+    private fun bumpRecords() { tick.incrementAndGet(); bump() }
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE records(id TEXT PRIMARY KEY, kind TEXT, subject TEXT, author TEXT, t INTEGER, json TEXT, scope TEXT DEFAULT '')")
@@ -85,13 +85,18 @@ class LibraryDb private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "libra
     fun heads(): List<LibRecordHead> = q("SELECT id, kind, subject, author, scope FROM records ORDER BY t DESC") { LibRecordHead(it.getString(0), it.getString(1), it.getString(2), it.getString(3), it.getString(4) ?: "") }
     fun json(id: String): String? = q("SELECT json FROM records WHERE id=?", id) { it.getString(0) }.firstOrNull()
     fun recordCount(): Int = q("SELECT COUNT(*) FROM records") { it.getInt(0) }.firstOrNull() ?: 0
-    fun removeRecord(id: String) { writableDatabase.delete("records", "id=?", arrayOf(id)); bumpRecords() }
-    /** Signalements de plus de 60 jours retirés ; au-delà de 20 000 fiches, les plus vieux signalements puis fichiers partent. */
-    fun purge(now: Long) {
-        writableDatabase.delete("records", "kind='rep' AND t<?", arrayOf((now - 60L * 24 * 3600_000).toString()))
+    fun removeRecord(id: String) { if (writableDatabase.delete("records", "id=?", arrayOf(id)) > 0) bumpRecords() }
+    /**
+     * Signalements de plus de 60 jours retirés. Au-delà de 20 000 fiches partent, dans l'ordre : les annonces et points
+     * supprimés par leur auteur (ceux dont la date de fin est passée sont déjà enlevés juste avant par le Quartier),
+     * puis les signalements, puis les fiches les plus vieilles. Jamais les décisions de modération, les retraits, ni mes propres fiches.
+     */
+    fun purge(now: Long, myId: String = "") {
+        var gone = writableDatabase.delete("records", "kind='rep' AND t<?", arrayOf((now - 60L * 24 * 3600_000).toString()))
         val n = recordCount()
-        if (n > MAX_RECORDS) writableDatabase.execSQL("DELETE FROM records WHERE id IN (SELECT id FROM records WHERE kind!='mod' ORDER BY (kind='rep') DESC, t ASC LIMIT ${n - MAX_RECORDS})")
-        bumpRecords()
+        if (n > MAX_RECORDS) gone += writableDatabase.compileStatement("DELETE FROM records WHERE id IN (SELECT id FROM records WHERE kind NOT IN ('mod','del') AND author!=? " +
+            "ORDER BY (kind IN ('ad','poi') AND json LIKE '%\\\"del\\\":true%') DESC, (kind='rep') DESC, t ASC LIMIT ${n - MAX_RECORDS})").use { st -> st.bindString(1, myId); st.executeUpdateDelete() }
+        if (gone > 0) bumpRecords()
     }
     private fun read(c: Cursor) = LibRecord(c.getString(0), c.getString(1), c.getString(2), c.getString(3), c.getLong(4), c.getString(5), c.getString(6) ?: "")
 

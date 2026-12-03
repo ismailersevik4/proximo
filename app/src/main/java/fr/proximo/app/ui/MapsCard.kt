@@ -91,7 +91,8 @@ fun MapsSection(maps: MapStore, url: String?, onFetchApp: () -> Unit) {
         if (local.isEmpty()) Text("Aucune carte sur ce téléphone.", color = Px.Warn, fontSize = 13.sp)
         local.forEach { s ->
             val regions = s.maps.filter { it !in MapStore.ALWAYS }
-            Text("${regions.size} carte(s) · ${mapSize(s.bytes)} · série ${s.series}", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            Text("${regions.size} carte(s) · ${mapSize(s.bytes)} · série ${s.series}" + if (s.complete) "" else " · incomplet", color = if (s.complete) Color.White else Px.Warn, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            if (!s.complete) Text("Téléchargement pas fini : relance-le, CoMaps ne voit pas encore ces cartes.", color = Px.Warn, fontSize = 12.sp)
             Text(regions.joinToString(", ") { it.substringAfterLast('_') }.ifBlank { "Carte du monde seulement" }, color = Px.Muted, fontSize = 12.sp, maxLines = 4)
         }
         Spacer(Modifier.height(6.dp))
@@ -137,7 +138,11 @@ private fun MapPicker(maps: MapStore, local: List<MapSet>, onClose: () -> Unit) 
     var error by remember { mutableStateOf("") }
     var query by remember { mutableStateOf("France") }
     val picked = remember { mutableStateListOf<String>() }
-    LaunchedEffect(Unit) {
+    // « Réessayer » : relance ce qui a raté (la liste des séries, ou celle des cartes de la série choisie).
+    var attempt by remember { mutableStateOf(0) }
+    LaunchedEffect(attempt) {
+        if (series != null) return@LaunchedEffect
+        error = ""
         try {
             val l = withContext(Dispatchers.IO) { maps.series() }; series = l
             // Par défaut : la série de l'appli CoMaps partagée par ce serveur, sinon la plus récente.
@@ -146,9 +151,10 @@ private fun MapPicker(maps: MapStore, local: List<MapSet>, onClose: () -> Unit) 
         }
         catch (e: Exception) { error = "Impossible de joindre CoMaps : il faut Internet pour télécharger les cartes la première fois." }
     }
-    LaunchedEffect(chosen) {
+    LaunchedEffect(chosen, attempt) {
         val s = chosen ?: return@LaunchedEffect
-        regions = null; picked.clear()
+        // Une erreur d'avant ne cache plus la suite : elle s'efface dès qu'on change de série ou qu'on réessaie.
+        error = ""; regions = null; picked.clear()
         // Les cartes déjà prises dans cette série sont cochées : un nouveau téléchargement les met à jour.
         picked.addAll(local.filter { it.series == s.id }.flatMap { it.maps }.filter { it !in MapStore.ALWAYS })
         try { regions = withContext(Dispatchers.IO) { maps.regions(s) } } catch (e: Exception) { error = "Liste des cartes introuvable (pas d'Internet ?)." }
@@ -158,8 +164,11 @@ private fun MapPicker(maps: MapStore, local: List<MapSet>, onClose: () -> Unit) 
     val total = (all?.filter { it.id in picked }?.sumOf { it.size } ?: 0L)
     AlertDialog(onDismissRequest = onClose, containerColor = Px.Card, title = { Text("Cartes à télécharger", color = Color.White) },
         text = { Column {
-            if (error.isNotBlank()) Text(error, color = Px.Warn, fontSize = 13.sp)
-            else if (series == null) Text("Recherche des cartes…", color = Px.Muted)
+            if (error.isNotBlank()) Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(error, color = Px.Warn, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                TextButton(onClick = { error = ""; attempt++ }) { Text("Réessayer") }
+            }
+            if (series == null) { if (error.isBlank()) Text("Recherche des cartes…", color = Px.Muted) }
             else {
                 Text("Série de cartes : la plus récente dont la date est avant celle de ta version de CoMaps (écrite en bas de CoMaps → Paramètres)", color = Px.Accent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                 Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -167,7 +176,7 @@ private fun MapPicker(maps: MapStore, local: List<MapSet>, onClose: () -> Unit) 
                         modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(if (s == chosen) Px.Accent else Px.Card2).clickable { chosen = s }.padding(12.dp, 7.dp)) }
                 }
                 OutlinedTextField(query, { query = it.take(40) }, singleLine = true, label = { Text("Chercher (pays, région, département)") }, modifier = Modifier.fillMaxWidth())
-                if (all == null) Text("Chargement de la liste…", color = Px.Muted, modifier = Modifier.padding(top = 8.dp))
+                if (all == null) { if (error.isBlank()) Text("Chargement de la liste…", color = Px.Muted, modifier = Modifier.padding(top = 8.dp)) }
                 else LazyColumn(Modifier.fillMaxWidth().height(260.dp).padding(top = 6.dp)) {
                     items(shown, key = { it.id }) { r ->
                         Row(Modifier.fillMaxWidth().clickable { if (r.id in picked) picked.remove(r.id) else picked.add(r.id) }, verticalAlignment = Alignment.CenterVertically) {

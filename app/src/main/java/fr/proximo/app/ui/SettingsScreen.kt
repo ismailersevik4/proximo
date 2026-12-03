@@ -55,7 +55,8 @@ fun SettingsScreen(onBack: () -> Unit) {
             Spacer(Modifier.height(14.dp))
             Section("Messages") {
                 SwitchRow("Lire les vocaux à l'arrivée", "Comme un talkie-walkie : le vocal est joué au haut-parleur dès qu'il arrive.", settings.autoPlayVoice) { settings.autoPlayVoice = it }
-                SwitchRow("Sons de notification", "Son à chaque nouveau message. Les SOS sonnent toujours.", settings.sounds) { settings.sounds = it }
+                SwitchRow("Sons de notification", "Son à chaque nouveau message. L'alerte d'un SOS sonne toujours.", settings.sounds) { settings.sounds = it }
+                SwitchRow("Sirène des SOS", "Sirène forte de 15 secondes quand un SOS arrive, même en silencieux. Désactivée, la notification d'alerte arrive quand même, avec un bip court.", settings.sosSiren) { settings.sosSiren = it }
                 SwitchRow("Accusés de lecture", "Tes contacts voient « Lu » quand tu ouvres leurs messages privés. Désactivé, ils ne voient que « Reçu ».", settings.readReceipts) { settings.readReceipts = it }
                 SwitchRow("Messages privés des inconnus", "Accepter les messages privés de téléphones qui ne sont pas dans tes contacts.", settings.allowUnknownDm) { settings.allowUnknownDm = it }
             }

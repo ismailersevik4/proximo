@@ -4,7 +4,7 @@ Messagerie Android **sans Internet** : les téléphones se parlent directement e
 
 Conçu et développé par **Ismail Ersevik**.
 
-## Ce que fait l'appli (version 1.15.0, APK 38)
+## Ce que fait l'appli (version 1.16.0, APK 39)
 
 - **Radar** : les téléphones Proximo à portée, avec distance approximative, ceux déjà en contact et les inconnus (« ? »).
 - **Contacts** : ajout depuis le radar, par QR code ou par code `PRX-XXXX-XXXX` (l'ajout se fait dès que les deux téléphones sont à portée).
@@ -31,6 +31,7 @@ Conçu et développé par **Ismail Ersevik**.
 - **Applis dans la Bibliothèque** (1.13.2) : un fichier .apk (Organic Maps par exemple) est rangé dans la catégorie « Applis » et s'installe d'un bouton, après un avertissement et la confirmation d'Android.
 - **Retirer un fichier partagé** (1.14.3) : supprimer son propre fichier le retire aussi de la Bibliothèque des autres (retrait signé par l'auteur) ; les fichiers supprimés avec une version plus ancienne sont nettoyés au démarrage.
 - **Revue complète** (1.15.0) : onglet « Quartier » en bas (annonces, carte, compétences, pages) à la place de « Tout le monde », qui reste en tête des Discussions ; la Bibliothèque ne garde que les fichiers ; SOS sur le Radar. Corrections : votes de sondage arrivés avant le sondage, sirène, salon des jeux, choix des cartes, serveur, fichier repassé en privé.
+- **Suite de la revue** (1.16.0) : un fichier retiré par son auteur reste chez ceux qui l'ont déjà (ils ne le redonnent plus) ; jeux : resynchronisation après un message perdu, joueur absent écarté par l'hôte, chrono du dessin ; sondages : le vote le plus récent gagne ; réglage « Sirène des SOS », volume des alarmes toujours remis ; modérateur renvoyé sans effet ; message clair si l'horloge du téléphone est fausse ; cartes annoncées seulement quand elles sont complètes.
 - **Serveur de quartier** (1.13.4) : la page du navigateur a un onglet « Quartier » en lecture seule (annonces, points de la carte, compétences) sur le serveur Android, et la catégorie « Applis » partout.
 - **Cartes avec les rues** (1.14.0) : le serveur de quartier (téléphone Android ou Raspberry) distribue les cartes hors ligne de l'appli CoMaps, jumelle libre d'Organic Maps. Il les télécharge une fois avec Internet (Serveur de quartier → 4, ou `cartes.py` sur le Raspberry) ; dans CoMaps, Paramètres → Avancé → « Serveur de cartes personnalisées » → l'adresse du serveur. CoMaps doit être de la même série que les cartes. Dans Quartier → Carte, deux boutons ouvrent les points dans Organic Maps ou dans CoMaps. Un bouton du serveur télécharge aussi l'appli CoMaps officielle et la range dans la Bibliothèque, catégorie Applis (1.14.1).
 - **Sondages** (menu d'une discussion, 1.13.0) : une question, 2 à 6 réponses ; un vote est une réaction chiffre sur le message, donc lisible aussi sur une version plus ancienne.

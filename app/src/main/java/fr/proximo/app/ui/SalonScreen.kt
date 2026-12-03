@@ -127,6 +127,9 @@ fun SalonGame(g: Game, games: Games, onBack: () -> Unit, onOpen: (String) -> Uni
     val me = games.myId; val idx = games.myIndex(g); val st = games.stateOf(g)
     var confirmQuit by remember { mutableStateOf(false) }
     var showRules by remember { mutableStateOf(false) }
+    var pickKick by remember { mutableStateOf(false) }
+    // Au Loup-Garou, un joueur éliminé n'a pas à « quitter » : il sort de l'écran et la partie continue.
+    val deadWolf = e === LoupGarou && g.status == "play" && st != null && idx >= 0 && !LoupGarou.alive(st, idx)
     fun play(m: String, quiet: Boolean = false) { scope.launch { val ok = withContext(Dispatchers.IO) { games.play(g.id, m) }; if (!ok && !quiet) svc?.messenger?.event("Coup impossible") } }
     val (status, col) = salonStatus(g, me)
     Text("${e.emoji} ${salonTitle(g, me)}", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
@@ -165,8 +168,14 @@ fun SalonGame(g: Game, games: Games, onBack: () -> Unit, onOpen: (String) -> Uni
     TextButton(onClick = { showRules = !showRules }) { Text(if (showRules) "Cacher les règles" else "📖 Règles du jeu", color = Px.Accent) }
     if (showRules) Text(e.rules, color = Px.Muted, fontSize = 13.sp, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Px.Card).padding(12.dp))
     Spacer(Modifier.height(6.dp))
+    if (g.status == "reveal" || g.status == "play") {
+        TextButton(onClick = { scope.launch(Dispatchers.IO) { games.resync(g.id) }; svc?.messenger?.event("Demande envoyée aux autres joueurs") }) { Text("🔄 Resynchroniser", color = Px.Accent) }
+        Text("Partie bloquée ? Ton téléphone redemande aux autres les coups qui se sont perdus.", color = Px.Muted, fontSize = 12.sp, textAlign = TextAlign.Center)
+        if (g.host == me && g.players.size > 2) TextButton(onClick = { pickKick = true }) { Text("Écarter un joueur absent", color = Px.Warn) }
+    }
     when (g.status) {
-        "lobby", "reveal", "play" -> TextButton(onClick = { confirmQuit = true }) { Text(if (g.status == "lobby" && g.host == me) "Annuler la partie" else "Quitter la partie", color = Px.Danger) }
+        "lobby", "reveal", "play" -> if (deadWolf) Text("Tu es éliminé : tu peux fermer cet écran, la partie continue sans toi.", color = Px.Muted, fontSize = 12.sp, textAlign = TextAlign.Center)
+            else TextButton(onClick = { confirmQuit = true }) { Text(if (g.status == "lobby" && g.host == me) "Annuler la partie" else "Quitter la partie", color = Px.Danger) }
         else -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             if (e !== Pendu) Button(onClick = { scope.launch { val nid = withContext(Dispatchers.IO) { games.rematch(g.id) }; if (nid != null) onOpen(nid) } }) { Text("Rejouer", fontWeight = FontWeight.Bold) }
             OutlinedButton(onClick = { scope.launch { withContext(Dispatchers.IO) { games.delete(g.id) }; onBack() } }) { Text("Effacer") }
@@ -179,6 +188,21 @@ fun SalonGame(g: Game, games: Games, onBack: () -> Unit, onOpen: (String) -> Uni
         confirmButton = { TextButton(onClick = { confirmQuit = false; val wasLobby = g.status == "lobby"; scope.launch { withContext(Dispatchers.IO) { games.resign(g.id); if (wasLobby) games.delete(g.id) }; if (wasLobby) onBack() } }) { Text("Quitter", color = Px.Danger) } },
         dismissButton = { TextButton(onClick = { confirmQuit = false }) { Text("Rester", color = Px.Muted) } },
     )
+    if (pickKick) {
+        // Au Loup-Garou la partie continue sans le joueur écarté ; ailleurs les règles ne le permettent pas : on le dit avant.
+        val goesOn = e === LoupGarou && g.status == "play" && st != null
+        val who = g.players.indices.filter { g.players[it] != me && (!goesOn || LoupGarou.alive(st!!, it)) }
+        AlertDialog(
+            onDismissRequest = { pickKick = false }, containerColor = Px.Card,
+            title = { Text("Écarter un joueur absent", color = Color.White) },
+            text = { Column {
+                Text(if (goesOn) "Le joueur choisi sera éliminé et la partie continuera sans lui. Touche son nom pour confirmer." else "Attention : ce jeu ne peut pas continuer avec un joueur en moins. Si tu écartes quelqu'un, la partie s'arrête pour tout le monde, sans gagnant. Touche son nom pour confirmer.", color = Px.Muted, fontSize = 13.sp)
+                who.forEach { i -> Text("• ${pname(g, i)}", color = Color.White, fontSize = 16.sp, modifier = Modifier.fillMaxWidth().clickable {
+                    pickKick = false; scope.launch { val ok = withContext(Dispatchers.IO) { games.kick(g.id, g.players[i]) }; if (!ok) svc?.messenger?.event("Impossible d'écarter ce joueur") } }.padding(vertical = 10.dp)) }
+            } },
+            confirmButton = { TextButton(onClick = { pickKick = false }) { Text("Annuler", color = Px.Muted) } },
+        )
+    }
 }
 
 @Composable
@@ -189,6 +213,8 @@ private fun Lobby(g: Game, games: Games, min: Int, max: Int) {
         Text("Joueurs inscrits (${joined.size})", color = Px.Accent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
         joined.forEach { Text((if (it == g.host) "👑 " else "• ") + g.name(it) + if (it == me) " (toi)" else "", color = Color.White, modifier = Modifier.padding(vertical = 3.dp)) }
         Text(if (min == max) "Il faut $min joueurs." else "De $min à $max joueurs.", color = Px.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+        // Trop d'inscrits : l'hôte voit qui jouera vraiment (les autres seront prévenus au lancement).
+        if (g.host == me && joined.size > max) Text("Seuls les $max premiers inscrits joueront : ${games.willPlay(g).joinToString(", ") { g.name(it) }}", color = Px.Warn, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
     }
     Spacer(Modifier.height(12.dp))
     when {
@@ -324,7 +350,7 @@ private fun BattleshipView(g: Game, games: Games, st: JSONObject, idx: Int, myTu
     val hits = st.getJSONArray("hits").ints()
     val canShoot = myTurn && st.optString("ph") == "shot"
     Text("Mer adverse · ${hits[idx]} / ${Battleship.CELLS} cases touchées", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-    Text(if (canShoot) "Touche une case pour tirer" else if (Battleship.over(st)) "Les bateaux adverses sont montrés en gris" else "En attente…", color = if (canShoot) Px.Accent else Px.Muted, fontSize = 12.sp, modifier = Modifier.padding(bottom = 6.dp))
+    Text(if (canShoot) "Touche une case pour tirer" else if (Battleship.over(st)) (if (enemySecret.length == 32) "Les bateaux adverses sont montrés en gris" else "Grille adverse pas encore vérifiée") else "En attente…", color = if (canShoot) Px.Accent else Px.Muted, fontSize = 12.sp, modifier = Modifier.padding(bottom = 6.dp))
     // Le dernier tir est entouré : le mien sur la mer adverse quand c'est à l'autre de tirer, le sien sur ma flotte quand c'est à moi.
     val lastShot = st.optInt("lastShot", -1); val myShotWasLast = st.optString("ph") == "shot" && Battleship.turn(st) != idx || Battleship.over(st) && idx in Battleship.winners(st)
     SeaGrid(mine, enemyFleet, if (myShotWasLast) lastShot else -1, canShoot, 1f) { play("s$it") }
@@ -616,7 +642,7 @@ private fun LoupView(g: Game, st: JSONObject, idx: Int, live: Boolean, play: (St
     val log = st.getJSONArray("log").strings()
     if (log.isNotEmpty()) Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) { log.takeLast(4).forEach { l ->
         val p = l.split(":"); val t = p.getOrNull(2)?.toIntOrNull() ?: -1
-        Text(if (p[0] == "N") (if (t >= 0) "🌙 Nuit ${p[1]} : ${pname(g, t)} a été dévoré" else "🌙 Nuit ${p[1]} : personne n'est mort") else (if (t >= 0) "☀️ Jour ${p[1]} : ${pname(g, t)} est éliminé — c'était ${roleLabel(p.getOrNull(3) ?: "")}" else "☀️ Jour ${p[1]} : égalité, personne n'est éliminé"), color = Color.White, fontSize = 13.sp)
+        Text(if (p[0] == "K") "🚪 ${pname(g, t)} est absent : écarté de la partie — c'était ${roleLabel(p.getOrNull(3) ?: "")}" else if (p[0] == "N") (if (t >= 0) "🌙 Nuit ${p[1]} : ${pname(g, t)} a été dévoré" else "🌙 Nuit ${p[1]} : personne n'est mort") else (if (t >= 0) "☀️ Jour ${p[1]} : ${pname(g, t)} est éliminé — c'était ${roleLabel(p.getOrNull(3) ?: "")}" else "☀️ Jour ${p[1]} : égalité, personne n'est éliminé"), color = Color.White, fontSize = 13.sp)
     } }
     if (!live) return
     Text(if (night) "🌙 Nuit ${st.getInt("round")} : le village dort" else "☀️ Jour ${st.getInt("round")} : discutez, puis votez", color = Px.Accent, fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.padding(vertical = 6.dp))
@@ -647,20 +673,24 @@ private fun DessinView(g: Game, st: JSONObject, idx: Int, live: Boolean, play: (
     var color by remember { mutableIntStateOf(0) }
     val sent = remember(round) { mutableStateMapOf<String, String>() }
     val cur = remember(round) { mutableStateListOf<Offset>() }
-    var left by remember(round) { mutableIntStateOf(Dessin.SECONDS) }
+    // Le temps restant vient de l'heure de début gardée dans la partie : revenir sur l'écran ne remet pas le chrono à zéro.
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    val t0 = if (g.o.has("rt") && g.o.optInt("rr", -1) == round) g.o.optLong("rt") else now
+    val left = (Dessin.SECONDS - (now - t0) / 1000).toInt().coerceIn(0, Dessin.SECONDS)
     var guess by remember(round) { mutableStateOf("") }
     Players(g, idx, drawer) { "${sc[it]} point(s)" }
     if (st.has("lastWord")) Text("Mot précédent : « ${st.optString("lastWord")} » — " + (st.optInt("lastWinner", -1).let { if (it >= 0) "trouvé par ${pname(g, it)}" else "personne n'a trouvé" }), color = Px.Muted, fontSize = 12.sp, textAlign = TextAlign.Center)
     if (!live) return
-    LaunchedEffect(round, amDrawer) { if (amDrawer) { while (left > 0) { delay(1000); left-- }; play("e-1") } }
+    LaunchedEffect(Unit) { while (true) { delay(500); now = System.currentTimeMillis() } }
+    LaunchedEffect(round, amDrawer, left == 0) { if (amDrawer && left == 0) play("e-1") }
     Text("Dessin ${round + 1} / ${Dessin.rounds(n)}", color = Px.Muted, fontSize = 12.sp)
     if (amDrawer) Text("Dessine : ${Dessin.word(st).uppercase()}  ·  ⏱ $left s", color = Px.Accent, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 6.dp))
-    else Text("${pname(g, drawer)} dessine. Qu'est-ce que c'est ?", color = Color.White, fontSize = 15.sp, modifier = Modifier.padding(vertical = 6.dp))
+    else Text("${pname(g, drawer)} dessine. Qu'est-ce que c'est ?  ·  ⏱ environ $left s", color = Color.White, fontSize = 15.sp, modifier = Modifier.padding(vertical = 6.dp))
     val strokes = st.getJSONObject("strokes"); val all = HashMap<String, String>(sent); strokes.keys().forEach { all[it] = strokes.getString(it) }
     fun flush() {
         if (cur.isEmpty()) return
         val data = "$color;" + cur.joinToString(";") { "${it.x.toInt().coerceIn(0, 999)},${it.y.toInt().coerceIn(0, 999)}" }
-        val id = generateSequence(actionId()) { "%08d".format((it.toLong() + 1) % 100000000) }.first { it !in all && it !in sent }
+        val id = generateSequence(actionId()) { "%08d".format((it.toLong() + 1) % 100000000) }.first { it !in all && it !in sent && it > st.optString("clr") } // toujours après le dernier « Tout effacer »
         sent[id] = data; cur.clear(); play("d$id|$data")
     }
     Canvas(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(10.dp)).background(Color.White).pointerInput(amDrawer, round) {

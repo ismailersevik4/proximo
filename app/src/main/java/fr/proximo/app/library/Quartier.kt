@@ -70,8 +70,8 @@ class Quartier(private val ctx: Context, private val lib: Library) {
     /** Ce que décrit un identifiant (pour l'écran Modération). */
     fun describe(id: String): Pair<String, String>? {
         val s = all()
-        s.ads.firstOrNull { it.id == id }?.let { return "Annonce de ${it.authorName} : ${it.title} — ${it.text.take(120)}" to "" }
-        s.pois.firstOrNull { it.id == id }?.let { return "Point de carte de ${it.authorName} : ${it.name} — ${it.text.take(120)}" to "" }
+        s.ads.firstOrNull { it.id == id }?.let { return (if (it.deleted) "Annonce de ${it.authorName} (supprimée par son auteur)" else "Annonce de ${it.authorName} : ${it.title} — ${it.text.take(120)}") to "" }
+        s.pois.firstOrNull { it.id == id }?.let { return (if (it.deleted) "Point de carte de ${it.authorName} (supprimé par son auteur)" else "Point de carte de ${it.authorName} : ${it.name} — ${it.text.take(120)}") to "" }
         s.skills.firstOrNull { it.id == id }?.let { return "Compétences de ${it.authorName} : ${it.text.take(160)}" to "" }
         return null
     }
@@ -80,11 +80,14 @@ class Quartier(private val ctx: Context, private val lib: Library) {
     @Volatile private var lastT = 0L
     private fun sign(kind: String, d: JSONObject, t: Long): Boolean {
         val r = LibRecords.make(kind, d.put("a", me.id).put("an", me.name).put("t", t), me.sigPriv, me.sigPub)
-        // Même contrôle que chez les voisins : une fiche qu'ils refuseraient n'est pas publiée (photo trop lourde…).
+        // Même contrôle que chez les voisins : une fiche qu'ils refuseraient n'est pas publiée (photo trop lourde, date du
+        // téléphone fausse…). Le « false » remonte jusqu'à l'écran, qui le dit.
         if (LibRecords.verify(r.json, System.currentTimeMillis()) == null) return false
         return lib.publish(r)
     }
     @Synchronized private fun stamp(): Long = maxOf(System.currentTimeMillis(), lastT + 1).also { lastT = it }
+    /** Heure d'une nouvelle version d'une fiche à moi : après la version d'avant, même si l'horloge du téléphone a reculé. */
+    private fun stamp(kind: String, subject: String): Long = lib.nextTime(kind, subject, stamp())
     private fun newId() = Hex.enc(Crypto.random(16))
 
     /** Publie une annonce pour `days` jours. Rend son identifiant, ou null. */
@@ -96,7 +99,7 @@ class Quartier(private val ctx: Context, private val lib: Library) {
         return if (sign("ad", d, t)) id else null
     }
     /** Retire mon annonce partout (la fiche vide remplace l'annonce jusqu'à sa date de fin). */
-    fun deleteAd(a: LAd): Boolean { if (a.author != me.id) return false; val t = stamp(); return sign("ad", JSONObject().put("id", a.id).put("c", a.cat).put("del", true).put("x", maxOf(a.until, t + DAY)), t) }
+    fun deleteAd(a: LAd): Boolean { if (a.author != me.id) return false; val t = stamp("ad", a.id); return sign("ad", JSONObject().put("id", a.id).put("c", a.cat).put("del", true).put("x", maxOf(a.until, t + DAY)), t) }
 
     /** Pose un point sur la carte pour `days` jours. */
     fun savePoi(cat: String, name: String, text: String, lat: Double, lon: Double, days: Int): String? {
@@ -107,13 +110,13 @@ class Quartier(private val ctx: Context, private val lib: Library) {
             .put("x", t + days.coerceIn(1, LibRecords.POI_MAX_DAYS) * DAY)
         return if (sign("poi", d, t)) id else null
     }
-    fun deletePoi(p: LPoi): Boolean { if (p.author != me.id) return false; val t = stamp()
+    fun deletePoi(p: LPoi): Boolean { if (p.author != me.id) return false; val t = stamp("poi", p.id)
         return sign("poi", JSONObject().put("id", p.id).put("c", p.cat).put("la", p.lat).put("lo", p.lon).put("del", true).put("x", maxOf(p.until, t + DAY)), t) }
 
     /** Mes compétences (liste vide = je me retire de l'annuaire). */
     fun saveSkills(cats: List<String>, text: String, contact: String): Boolean {
         val l = JSONArray(); cats.distinct().filter { c -> LibRecords.SKILL_CATS.any { it.first == c } }.forEach { l.put(it) }
-        return sign("skill", JSONObject().put("sk", LibRecords.skillIdOf(me.id)).put("l", l).put("tx", if (l.length() == 0) "" else text.trim().take(400)).put("ct", if (l.length() == 0) "" else contact.trim().take(200)), stamp())
+        return sign("skill", JSONObject().put("sk", LibRecords.skillIdOf(me.id)).put("l", l).put("tx", if (l.length() == 0) "" else text.trim().take(400)).put("ct", if (l.length() == 0) "" else contact.trim().take(200)), stamp("skill", LibRecords.skillIdOf(me.id)))
     }
 
     /** Ménage : les annonces et les points dont la date de fin est passée depuis un jour sont effacés de ce téléphone. */

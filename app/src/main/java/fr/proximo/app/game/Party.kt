@@ -55,25 +55,47 @@ object LoupGarou : Engine("loup", "Loup-Garou", "🐺", 4, 10, "4 à 10 joueurs 
         }
         val o = copy(s); o.getJSONObject("votes").put(key, t)
         if (m[0] == 's') o.getJSONObject("seen").put("${s.getInt("round")}", t)
-        if (waiting(o).isNotEmpty()) return o
-        // Tout le monde a agi : on dépouille. Le résultat ne dépend que des votes, pas de leur ordre d'arrivée.
+        return if (waiting(o).isNotEmpty()) o else tally(o)
+    }
+
+    /** Tout le monde a agi : on dépouille. Le résultat ne dépend que des votes, pas de leur ordre d'arrivée. */
+    private fun tally(o: JSONObject): JSONObject {
+        val n = o.getInt("n"); val night = o.getString("ph") == "night"
         val votes = o.getJSONObject("votes"); val tally = IntArray(n)
-        for (k in votes.keys()) if (k[0] == (if (night) 'k' else 'v')) { val x = votes.getInt(k); if (x in 0 until n) tally[x]++ }
+        // Un vote contre un joueur écarté entre-temps ne compte plus.
+        for (k in votes.keys()) if (k[0] == (if (night) 'k' else 'v')) { val x = votes.getInt(k); if (x in 0 until n && alive(o, x)) tally[x]++ }
         val max = tally.max(); val top = (0 until n).filter { tally[it] == max && max > 0 }
-        val log = o.getJSONArray("log"); val round = s.getInt("round")
+        val log = o.getJSONArray("log"); val round = o.getInt("round")
         // Nuit : en cas de désaccord entre loups, la victime est le premier des plus visés. Jour : égalité = personne.
         val out = if (night) top.firstOrNull() else top.singleOrNull()
         if (out != null) o.getJSONArray("alive").put(out, false)
         // Journal : « N:manche:victime » ou « D:manche:éliminé:rôle » (−1 = personne).
-        log.put(if (night) "N:$round:${out ?: -1}" else "D:$round:${out ?: -1}:${out?.let { role(s, it) } ?: ""}")
+        log.put(if (night) "N:$round:${out ?: -1}" else "D:$round:${out ?: -1}:${out?.let { role(o, it) } ?: ""}")
         o.put("votes", JSONObject()).put("lastOut", out ?: -1)
+        return victory(o) ?: if (night) o.put("ph", "day") else o.put("ph", "night").put("round", round + 1)
+    }
+
+    /** Fin de partie si un camp a gagné, sinon null. */
+    private fun victory(o: JSONObject): JSONObject? {
+        val n = o.getInt("n")
         val wolves = (0 until n).count { alive(o, it) && role(o, it) == "loup" }; val others = (0 until n).count { alive(o, it) && role(o, it) != "loup" }
         return when {
             wolves == 0 -> winList(o, (0 until n).filter { role(o, it) != "loup" }).put("why", "Les villageois ont gagné")
             wolves >= others -> winList(o, (0 until n).filter { role(o, it) == "loup" }).put("why", "Les loups-garous ont gagné")
-            night -> o.put("ph", "day")
-            else -> o.put("ph", "night").put("round", round + 1)
+            else -> null
         }
+    }
+
+    /**
+     * Un joueur absent est écarté par celui qui a lancé la partie : il compte comme éliminé (journal « K:manche:joueur:rôle »).
+     * On regarde ensuite si un camp a gagné, puis si la phase peut se terminer sans lui. Null si rien ne change.
+     */
+    fun kick(s: JSONObject, p: Int): JSONObject? {
+        if (over(s) || p !in 0 until s.getInt("n") || !alive(s, p)) return null
+        val o = copy(s); o.getJSONArray("alive").put(p, false)
+        o.getJSONArray("log").put("K:${s.getInt("round")}:$p:${role(s, p)}")
+        victory(o)?.let { return it }
+        return if (waiting(o).isNotEmpty()) o else tally(o)
     }
 }
 
@@ -122,8 +144,14 @@ object Dessin : Engine("dessin", "Dessin", "🎨", 2, 8, "2 à 8 joueurs · à p
                 val id = m.substring(1).substringBefore('|'); val data = m.substringAfter('|', "")
                 if (id.isEmpty() || data.length !in 3..6000 || !Regex("^[0-7](;\\d{1,3},\\d{1,3})+$").matches(data)) return null
                 val st = o.getJSONObject("strokes"); if (st.length() >= 400) return null
+                // Trait plus ancien que le dernier « Tout effacer » (arrivé en retard) : ignoré.
+                if (id.padStart(8, '0') <= s.optString("clr")) return null
                 st.put(id.padStart(8, '0'), data); return o }
-            'c' -> { if (p != dr) return null; return o.put("strokes", JSONObject()) }
+            'c' -> { if (p != dr) return null
+                // L'effacement garde son numéro comme seuil : seuls les traits plus anciens partent, même s'il arrive en retard.
+                val clr = maxOf(m.substring(1).substringBefore('|').padStart(8, '0'), s.optString("clr"))
+                val st = o.getJSONObject("strokes"); st.keys().asSequence().toList().forEach { k -> if (k <= clr) st.remove(k) }
+                return o.put("clr", clr) }
             'g' -> { if (p == dr) return null
                 val text = m.substringAfter('|', "").trim().take(40); if (text.isEmpty()) return null
                 val g = o.getJSONArray("guesses"); if (g.length() >= 80) return null
@@ -133,7 +161,7 @@ object Dessin : Engine("dessin", "Dessin", "🎨", 2, 8, "2 à 8 joueurs · à p
                 if (w != -1 && (w !in 0 until n || w == dr)) return null
                 val sc = o.getJSONArray("sc"); if (w >= 0) { sc.put(w, sc.getInt(w) + 2); sc.put(dr, sc.getInt(dr) + 1) }
                 val round = s.getInt("round") + 1
-                o.put("lastWord", word(s)).put("lastWinner", w).put("round", round).put("strokes", JSONObject()).put("guesses", JSONArray())
+                o.put("lastWord", word(s)).put("lastWinner", w).put("round", round).put("strokes", JSONObject()).put("guesses", JSONArray()); o.remove("clr")
                 if (round >= rounds(n)) { val l = sc.ints(); val best = l.max(); return winList(o, l.indices.filter { l[it] == best }) }
                 return o }
             else -> return null

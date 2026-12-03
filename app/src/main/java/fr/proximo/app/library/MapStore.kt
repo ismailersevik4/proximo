@@ -20,7 +20,7 @@ data class MapSeries(val id: String, val latest: String, val active: Boolean)
 /** Une carte de région à télécharger. */
 data class MapRegion(val id: String, val size: Long)
 /** Ce que le serveur a déjà : la série, la version, les cartes, leur poids. */
-data class MapSet(val series: String, val version: String, val maps: List<String>, val bytes: Long)
+data class MapSet(val series: String, val version: String, val maps: List<String>, val bytes: Long, /** Faux : le téléchargement de cette version n'est pas allé au bout. */ val complete: Boolean = true)
 /** Téléchargement en cours. */
 data class MapProgress(val running: Boolean = false, val done: Long = 0, val total: Long = 0, val current: String = "", val message: String = "")
 
@@ -34,7 +34,7 @@ class MapStore(private val ctx: Context) {
     private val tag = "ProximoCartes"
     val root = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "cartes")
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var job: Job? = null
+    @Volatile private var job: Job? = null
     val progress = MutableStateFlow(MapProgress())
     val changes = MutableStateFlow(0L)
 
@@ -65,12 +65,17 @@ class MapStore(private val ctx: Context) {
     }
     fun regions(s: MapSeries): List<MapRegion> = countries(server(s.latest), s).second.filter { it.id !in ALWAYS }.sortedBy { it.id }
 
-    /** Ce qui est déjà sur ce téléphone. */
+    /**
+     * Ce qui est déjà sur ce téléphone. Une version est « complète » quand son téléchargement est allé au bout (petit fichier « .complet »),
+     * ou, pour les cartes prises avant ce fichier, quand c'est elle que la liste donnée à CoMaps annonce.
+     */
     fun local(): List<MapSet> {
         val out = ArrayList<MapSet>()
+        val told = try { JSONObject(File(root, "meta/maps.json").readText()).getJSONObject("map-series") } catch (e: Exception) { null }
         File(root, "maps").listFiles()?.sortedBy { it.name }?.forEach { s -> s.listFiles()?.sortedBy { it.name }?.forEach { v ->
             val files = v.listFiles { f -> f.name.endsWith(".mwm") }?.toList() ?: emptyList()
-            if (files.isNotEmpty()) out.add(MapSet(s.name, v.name, files.map { it.name.removeSuffix(".mwm") }.sorted(), files.sumOf { it.length() }))
+            val complete = File(v, DONE).exists() || told?.optJSONObject(s.name)?.opt("latest")?.toString() == v.name
+            if (files.isNotEmpty()) out.add(MapSet(s.name, v.name, files.map { it.name.removeSuffix(".mwm") }.sorted(), files.sumOf { it.length() }, complete))
         } }
         return out
     }
@@ -80,7 +85,7 @@ class MapStore(private val ctx: Context) {
     fun file(path: String): File? {
         if (path != "/meta/maps.json" && !path.startsWith("/maps/")) return null
         val f = File(root, path.trimStart('/'))
-        return try { f.takeIf { it.canonicalPath.startsWith(root.canonicalPath + File.separator) && it.isFile && !it.name.endsWith(".part") } } catch (e: Exception) { null }
+        return try { f.takeIf { it.canonicalPath.startsWith(root.canonicalPath + File.separator) && it.isFile && !it.name.endsWith(".part") && !it.name.startsWith(".") } } catch (e: Exception) { null }
     }
 
     /** Lance le téléchargement de ces cartes (plus la carte du monde, que CoMaps demande en premier). Reprend là où il s'était arrêté. */
@@ -89,6 +94,8 @@ class MapStore(private val ctx: Context) {
         progress.value = MapProgress(true, message = "Préparation…")
         job = scope.launch {
             try {
+                // La liste des versions est prise une seule fois, au début : si Internet tombe juste après la dernière carte, on peut quand même finir.
+                val meta = text(META + "meta/maps.json")
                 val base = server(s.latest)
                 val (raw, all) = countries(base, s)
                 val wanted = all.filter { it.id in ALWAYS } + all.filter { it.id in ids }
@@ -102,12 +109,14 @@ class MapStore(private val ctx: Context) {
                 var done = 0L
                 for (r in wanted) {
                     val f = File(dir, r.id + ".mwm")
-                    if (f.length() != r.size) fetch("${base}maps/${s.id}/${s.latest}/${java.net.URLEncoder.encode(r.id, "UTF-8").replace("+", "%20")}.mwm", f, r) { n -> progress.value = MapProgress(true, done + n, total, r.id) }
+                    if (f.length() != r.size) fetch("${base}maps/${s.id}/${s.latest}/${java.net.URLEncoder.encode(r.id, "UTF-8").replace("+", "%20")}.mwm", f, r, { isActive }) { n -> progress.value = MapProgress(true, done + n, total, r.id) }
                     if (!isActive) { progress.value = MapProgress(false, done, total, message = "Arrêté : relance pour reprendre"); return@launch }
                     done += r.size
                     progress.value = MapProgress(true, done, total, r.id)
                 }
-                writeMeta()
+                // Tout est là : la version est marquée complète, et seulement maintenant annoncée à CoMaps.
+                File(dir, DONE).writeText("")
+                writeMeta(meta)
                 // Les anciennes versions de la même série ne servent plus.
                 dir.parentFile?.listFiles()?.filter { it.name != s.latest }?.forEach { it.deleteRecursively() }
                 progress.value = MapProgress(false, total, total, message = "Cartes prêtes")
@@ -120,7 +129,7 @@ class MapStore(private val ctx: Context) {
     fun cancel() { job?.cancel() }
 
     /** Un fichier, avec reprise : la partie déjà reçue est gardée dans « .part ». */
-    private fun fetch(url: String, target: File, r: MapRegion, onBytes: (Long) -> Unit) {
+    private fun fetch(url: String, target: File, r: MapRegion, active: () -> Boolean, onBytes: (Long) -> Unit) {
         val part = File(target.path + ".part")
         var have = if (part.exists()) part.length() else 0L
         if (have > r.size) { part.delete(); have = 0 }
@@ -133,7 +142,7 @@ class MapStore(private val ctx: Context) {
                     c.inputStream.use { inp ->
                         val buf = ByteArray(262_144); var last = 0L
                         while (true) {
-                            if (job?.isActive == false) return
+                            if (!active()) return
                             val n = inp.read(buf); if (n <= 0) break
                             out.write(buf, 0, n); have += n
                             val now = System.currentTimeMillis(); if (now - last > 400) { last = now; onBytes(have) }
@@ -146,11 +155,11 @@ class MapStore(private val ctx: Context) {
         target.delete(); if (!part.renameTo(target)) throw java.io.IOException("renommage impossible")
     }
 
-    /** La liste des versions donnée à CoMaps : pour chaque série présente ici, la version que ce téléphone a vraiment. */
-    private fun writeMeta() {
-        val m = JSONObject(text(META + "meta/maps.json"))
+    /** La liste des versions donnée à CoMaps (« meta » = la liste officielle, déjà téléchargée) : pour chaque série présente ici, la version complète que ce téléphone a vraiment. */
+    private fun writeMeta(meta: String) {
+        val m = JSONObject(meta)
         val ser = m.getJSONObject("map-series")
-        for (l in local()) if (ser.has(l.series)) ser.getJSONObject(l.series).put("latest", l.version.toIntOrNull() ?: continue)
+        for (l in local()) if (l.complete && ser.has(l.series)) ser.getJSONObject(l.series).put("latest", l.version.toIntOrNull() ?: continue)
         File(root, "meta/maps.json").writeText(m.toString())
     }
 
@@ -191,7 +200,7 @@ class MapStore(private val ctx: Context) {
                 if (app()?.first == tag && File(appDir, name).length() == size) { progress.value = MapProgress(false, message = "CoMaps $tag est déjà dans la Bibliothèque"); return@launch }
                 appDir.mkdirs()
                 val f = File(appDir, name)
-                if (f.length() != size) fetch(url, f, MapRegion("Appli CoMaps", size)) { n -> progress.value = MapProgress(true, n, size, "Appli CoMaps") }
+                if (f.length() != size) fetch(url, f, MapRegion("Appli CoMaps", size), { isActive }) { n -> progress.value = MapProgress(true, n, size, "Appli CoMaps") }
                 if (!isActive) { progress.value = MapProgress(false, message = "Arrêté : relance pour reprendre"); return@launch }
                 // La série de cartes est écrite dans l'appli elle-même (assets/countries.txt) : c'est elle qui fait foi.
                 val series = try { java.util.zip.ZipFile(f).use { z -> z.getEntry("assets/countries.txt")?.let { e -> z.getInputStream(e).use { inp -> val b = ByteArray(4000); val n = inp.read(b); if (n > 0) String(b, 0, n) else "" } } }
@@ -202,7 +211,11 @@ class MapStore(private val ctx: Context) {
                 val msg = lib.add(uri, "CoMaps $tag (cartes sans Internet)", "appli", desc, LibScope.ALL)
                 if (listOf("illisible", "interrompue", "trop gros", "impossible").any { msg.contains(it, ignoreCase = true) }) { progress.value = MapProgress(false, message = "Appli CoMaps : $msg"); return@launch }
                 File(appDir, "app.json").writeText(JSONObject().put("tag", tag).put("series", series).put("file", name).toString())
-                appDir.listFiles()?.filter { it.name.endsWith(".apk") && it.name != name }?.forEach { it.delete() }
+                // L'ancienne appli : sa fiche est retirée de la Bibliothèque avant d'effacer son fichier (sinon elle resterait affichée, sans fichier derrière).
+                appDir.listFiles()?.filter { it.name.endsWith(".apk") && it.name != name }?.forEach { old ->
+                    try { lib.catalogue().filter { it.local?.own == true && it.item.fileName == old.name }.forEach { lib.remove(it.item.cid) } } catch (e: Exception) { Log.w(tag, "ancienne appli CoMaps", e) }
+                    old.delete()
+                }
                 progress.value = MapProgress(false, size, size, message = "CoMaps $tag est dans la Bibliothèque, catégorie Applis")
             } catch (e: Exception) {
                 Log.w(tag, "appli CoMaps", e)
@@ -220,5 +233,7 @@ class MapStore(private val ctx: Context) {
         const val RELEASES = "https://codeberg.org/api/v1/repos/comaps/comaps/releases?limit=10"
         /** La carte du monde et les côtes : toujours prises avec les régions. */
         val ALWAYS = setOf("World", "WorldCoasts")
+        /** Petit fichier posé dans le dossier d'une version quand toutes ses cartes sont arrivées. */
+        const val DONE = ".complet"
     }
 }

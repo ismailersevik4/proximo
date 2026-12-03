@@ -65,6 +65,11 @@ class Settings private constructor(ctx: Context) {
         get() = p.getBoolean("sounds", true)
         set(v) { p.edit().putBoolean("sounds", v).apply(); bump() }
 
+    /** Sirène forte à l'arrivée d'un SOS (désactivée : la notification d'alerte arrive quand même). */
+    var sosSiren: Boolean
+        get() = p.getBoolean("sosSiren", true)
+        set(v) { p.edit().putBoolean("sosSiren", v).apply(); bump() }
+
     /** Démarrer le réseau au démarrage du téléphone. */
     var autoStart: Boolean
         get() = p.getBoolean("autoStart", true)
@@ -95,7 +100,7 @@ class Settings private constructor(ctx: Context) {
         get() = p.getInt("lastOffered", 0)
         set(v) { p.edit().putInt("lastOffered", v).apply() }
 
-    /** Volume d'alarme à remettre après un wizz (-1 = rien à remettre) ; gardé sur disque au cas où l'appli s'arrête pendant la sonnerie. */
+    /** Volume d'alarme à remettre après un wizz ou une sirène de SOS (-1 = rien à remettre) ; gardé sur disque au cas où l'appli s'arrête pendant la sonnerie. */
     var wizzRestoreVolume: Int
         get() = p.getInt("wizzRestoreVolume", -1)
         set(v) { p.edit().putInt("wizzRestoreVolume", v).apply() }

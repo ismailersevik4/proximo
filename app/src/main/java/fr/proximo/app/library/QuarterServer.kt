@@ -94,19 +94,25 @@ class QuarterServer(private val ctx: Context, private val lib: Library) {
         state.value = state.value.copy(addresses = addresses(), files = webItems().size)
     }
 
-    /** Adresses IPv4 du téléphone sur ses réseaux (Wi-Fi, point d'accès). */
+    /**
+     * Adresses IPv4 du téléphone sur ses réseaux, la plus utile en premier : le Wi-Fi du quartier créé par Proximo, puis un autre
+     * point d'accès du téléphone, puis le Wi-Fi, puis le reste. Les réseaux où personne ne peut venir (données mobiles, VPN, interface vide)
+     * sont retirés ; le Wi-Fi direct reste affiché, en dernier, mais ne sert jamais d'adresse à donner (voir P2P_LABEL).
+     */
     private fun addresses(): List<Pair<String, String>> = try {
+        val mine = reservation != null
         NetworkInterface.getNetworkInterfaces().toList().filter { it.isUp && !it.isLoopback }.flatMap { ni ->
-            ni.inetAddresses.toList().filterIsInstance<Inet4Address>().filter { !it.isLoopbackAddress }.map { a ->
-                val label = when {
-                    ni.name.startsWith("ap") || ni.name.startsWith("swlan") || ni.name.startsWith("softap") || ni.name.contains("wlan1") -> "Wi-Fi du quartier"
-                    ni.name.startsWith("wlan") -> "Wi-Fi"
-                    ni.name.startsWith("rmnet") || ni.name.startsWith("ccmni") -> "Réseau mobile"
-                    else -> ni.name
-                }
-                label to a.hostAddress.orEmpty()
+            val n = ni.name.lowercase()
+            val rank = when {
+                n.startsWith("tun") || n.startsWith("dummy") || n.startsWith("rmnet") || n.startsWith("ccmni") -> -1
+                n.startsWith("p2p") -> 4
+                n.startsWith("ap") || n.startsWith("swlan") || n.startsWith("softap") || n.contains("wlan1") -> if (mine) 0 else 1
+                n.startsWith("wlan") -> 2
+                else -> 3
             }
-        }.filter { it.first != "Réseau mobile" && it.second.isNotBlank() }.sortedByDescending { it.first == "Wi-Fi du quartier" }
+            val label = when (rank) { 0 -> "Wi-Fi du quartier"; 1 -> "Point d'accès du téléphone"; 2 -> "Wi-Fi"; 4 -> P2P_LABEL; else -> ni.name }
+            if (rank < 0) emptyList() else ni.inetAddresses.toList().filterIsInstance<Inet4Address>().filter { !it.isLoopbackAddress }.map { a -> Triple(rank, label, a.hostAddress.orEmpty()) }
+        }.filter { it.third.isNotBlank() }.sortedBy { it.first }.map { it.second to it.third }
     } catch (e: Exception) { emptyList() }
 
     // =============== Wi-Fi du quartier (point d'accès local d'Android) ===============
@@ -316,6 +322,10 @@ class QuarterServer(private val ctx: Context, private val lib: Library) {
             if (a.isEmpty() && b.isNotEmpty()) start = maxOf(0, size - (b.toLongOrNull() ?: 0))
             else { start = a.toLongOrNull() ?: 0; if (b.isNotEmpty()) end = minOf(size - 1, b.toLongOrNull() ?: end) }
         }
+        // Le fichier est ouvert AVANT d'annoncer « 200 » (même pour une demande HEAD) : s'il n'est plus lisible, le navigateur reçoit un vrai « 404 », pas un fichier vide.
+        val rh = lib.openRead(item.cid)
+        if (rh == null) { respond(out, "404 Not Found", "text/plain", ByteArray(0), method); return }
+        rh.use { r ->
         if (start >= size || start > end) { out.write("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */$size\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray()); out.flush(); return }
         val len = end - start + 1
         val h = StringBuilder(if (range != null) "HTTP/1.1 206 Partial Content\r\n" else "HTTP/1.1 200 OK\r\n")
@@ -325,16 +335,19 @@ class QuarterServer(private val ctx: Context, private val lib: Library) {
         h.append("Connection: close\r\n\r\n")
         out.write(h.toString().toByteArray())
         if (method == "HEAD") { out.flush(); return }
-        val rh = lib.openRead(item.cid) ?: return
-        rh.use { r ->
-            val buf = ByteArray(262_144)
-            var pos = start
-            while (pos <= end) {
-                val n = r.read(pos, buf, 0, minOf(buf.size.toLong(), end - pos + 1).toInt())
-                if (n <= 0) break
-                out.write(buf, 0, n); pos += n
-            }
+        val buf = ByteArray(262_144)
+        var pos = start
+        while (pos <= end) {
+            val n = r.read(pos, buf, 0, minOf(buf.size.toLong(), end - pos + 1).toInt())
+            if (n <= 0) break
+            out.write(buf, 0, n); pos += n
+        }
         }
         out.flush()
+    }
+
+    companion object {
+        /** Nom affiché pour l'adresse du Wi-Fi direct : elle ne marche qu'entre téléphones Proximo reliés, jamais donnée dans le QR code ni l'aide CoMaps. */
+        const val P2P_LABEL = "Wi-Fi direct (entre téléphones Proximo seulement)"
     }
 }

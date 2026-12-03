@@ -250,7 +250,7 @@ fun PostScreen(postId: String, onBack: () -> Unit, onOpenPage: (String) -> Unit,
                     Text("${c.authorName} · ${stamp(c.time)}", color = Px.Muted, fontSize = 12.sp)
                     Text(c.text, color = Color.White, fontSize = 14.sp)
                     Row {
-                        if (c.author == myId) Text("Supprimer", color = Px.Danger, fontSize = 12.sp, modifier = Modifier.clickable { scope.launch(Dispatchers.IO) { lib?.pages?.deleteComment(c) } }.padding(top = 4.dp, end = 12.dp))
+                        if (c.author == myId) Text("Supprimer", color = Px.Danger, fontSize = 12.sp, modifier = Modifier.clickable { scope.launch(Dispatchers.IO) { if (lib?.pages?.deleteComment(c) != true) toast("Impossible : vérifie la date et l'heure du téléphone") } }.padding(top = 4.dp, end = 12.dp))
                         else Text("Signaler", color = Px.Warn, fontSize = 12.sp, modifier = Modifier.clickable { report = c.id }.padding(top = 4.dp, end = 12.dp))
                         if (canMod && c.author != myId) Text("Masquer", color = Px.Danger, fontSize = 12.sp, modifier = Modifier.clickable { hide = c.id }.padding(top = 4.dp))
                     }
@@ -259,13 +259,13 @@ fun PostScreen(postId: String, onBack: () -> Unit, onOpenPage: (String) -> Unit,
         }
         Row(Modifier.fillMaxWidth().background(Px.Bar).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(text, { text = it.take(600) }, placeholder = { Text("Ton commentaire…") }, modifier = Modifier.weight(1f), maxLines = 4)
-            TextButton(onClick = { val t = text; text = ""; scope.launch(Dispatchers.IO) { lib?.pages?.comment(p.id, t) } }, enabled = text.isNotBlank()) { Text("Envoyer") }
+            TextButton(onClick = { val t = text; text = ""; scope.launch { if (withContext(Dispatchers.IO) { lib?.pages?.comment(p.id, t) } != true) { toast("Impossible : vérifie la date et l'heure du téléphone"); if (text.isBlank()) text = t } } }, enabled = text.isNotBlank()) { Text("Envoyer") }
         }
         if (confirmDelete) AlertDialog(
             onDismissRequest = { confirmDelete = false }, containerColor = Px.Card,
             title = { Text("Supprimer cet article ?", color = Color.White) },
             text = { Text("Il disparaît chez tous les voisins (dès que la suppression leur arrive).", color = Px.Muted) },
-            confirmButton = { TextButton(onClick = { confirmDelete = false; scope.launch { withContext(Dispatchers.IO) { lib?.pages?.deletePost(p.id) }; onBack() } }) { Text("Supprimer", color = Px.Danger) } },
+            confirmButton = { TextButton(onClick = { confirmDelete = false; scope.launch { if (withContext(Dispatchers.IO) { lib?.pages?.deletePost(p.id) } == true) onBack() else toast("Impossible : vérifie la date et l'heure du téléphone") } }) { Text("Supprimer", color = Px.Danger) } },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Annuler", color = Px.Muted) } },
         )
         report?.let { id -> ReasonDialog("Signaler", "Le signalement part vers le super admin et les modérateurs.", "Signaler", onDismiss = { report = null }) { r -> report = null; scope.launch(Dispatchers.IO) { lib?.report(id, r) }; toast("Merci : signalement envoyé") } }
@@ -311,7 +311,7 @@ fun EditPageScreen(onBack: () -> Unit, onSaved: (String) -> Unit) {
                 if (title.isBlank()) { svc?.messenger?.event("Donne un nom à ta page"); return@BigButton }
                 scope.launch {
                     val ok = withContext(Dispatchers.IO) { lib.pages.savePage(title, cat, desc, contact, place, cover) }
-                    svc?.messenger?.event(if (ok) "Page enregistrée : elle part chez les voisins" else "Enregistrement impossible")
+                    svc?.messenger?.event(if (ok) "Page enregistrée : elle part chez les voisins" else "Enregistrement impossible : vérifie la date et l'heure du téléphone")
                     if (ok) onSaved(lib.pages.myPageId)
                 }
             }
@@ -355,7 +355,7 @@ fun EditPostScreen(postId: String?, onBack: () -> Unit, onSaved: (String) -> Uni
                 if (text.isBlank() && title.isBlank() && photos.isEmpty()) { svc?.messenger?.event("L'article est vide"); return@BigButton }
                 scope.launch {
                     val id = withContext(Dispatchers.IO) { lib.pages.savePost(postId, title, text, photos.toList()) }
-                    svc?.messenger?.event(if (id != null) "Article publié : il part chez les voisins" else "Crée d'abord ta page")
+                    svc?.messenger?.event(if (id != null) "Article publié : il part chez les voisins" else if (lib.pages.myPage() == null) "Crée d'abord ta page" else "Impossible : vérifie la date et l'heure du téléphone")
                     if (id != null) onSaved(id)
                 }
             }

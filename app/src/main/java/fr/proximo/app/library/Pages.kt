@@ -101,7 +101,11 @@ class Pages(private val ctx: Context, private val lib: Library) {
     }
 
     // ---------- écriture ----------
-    private fun sign(kind: String, d: JSONObject): Boolean = lib.publish(LibRecords.make(kind, d.put("a", me.id).put("an", me.name).put("t", maxOf(System.currentTimeMillis(), lastT + 1).also { lastT = it }), me.sigPriv, me.sigPub))
+    private fun sign(kind: String, d: JSONObject): Boolean {
+        // Jamais avant ma version d'avant de la même fiche : une horloge qui a reculé donne quand même une version plus récente.
+        val t = lib.nextTime(kind, d.optString(if (kind == "page") "pg" else "id"), maxOf(System.currentTimeMillis(), lastT + 1)).also { lastT = it }
+        return lib.publish(LibRecords.make(kind, d.put("a", me.id).put("an", me.name).put("t", t), me.sigPriv, me.sigPub))
+    }
     @Volatile private var lastT = 0L
 
     fun savePage(title: String, cat: String, desc: String, contact: String, place: String, cover: ByteArray?): Boolean {

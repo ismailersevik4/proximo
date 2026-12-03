@@ -102,21 +102,28 @@ private fun DaysRow(choices: List<Int>, days: Int, onPick: (Int) -> Unit) {
 
 /** Signaler / masquer / supprimer : les mêmes boutons pour une annonce, un point ou une fiche de compétences. */
 @Composable
-private fun ItemActions(lib: Library, id: String, mine: Boolean, what: String, onDelete: (() -> Unit)?, onDone: () -> Unit) {
+private fun ItemActions(lib: Library, id: String, author: String, authorName: String, mine: Boolean, what: String, onDelete: (() -> Unit)?, onDone: () -> Unit) {
     val svc by serviceState()
     val scope = rememberCoroutineScope()
     val canMod by libState(false) { it.canModerate() }
     var report by remember { mutableStateOf(false) }
     var hide by remember { mutableStateOf(false) }
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    var ban by remember { mutableStateOf(false) }
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         if (mine && onDelete != null) TextButton(onClick = onDelete) { Text("Supprimer", color = Px.Danger) }
         if (!mine) TextButton(onClick = { report = true }) { Text("Signaler", color = Px.Warn) }
         if (canMod && !mine) TextButton(onClick = { hide = true }) { Text("Masquer", color = Px.Danger) }
+        if (canMod && !mine && author != LibRecords.ADMIN_ID) TextButton(onClick = { ban = true }) { Text("Bloquer l'auteur", color = Px.Danger, maxLines = 1) }
     }
     if (report) ReasonDialog("Signaler $what", "Le signalement part vers le super admin et les modérateurs.", "Signaler", onDismiss = { report = false }) { r ->
         report = false; scope.launch(Dispatchers.IO) { lib.report(id, r) }; svc?.messenger?.event("Signalement envoyé"); onDone() }
     if (hide) ReasonDialog("Masquer $what", "Elle disparaît chez tout le monde.", "Masquer", onDismiss = { hide = false }) { r ->
-        hide = false; scope.launch(Dispatchers.IO) { lib.hide(id, r) }; onDone() }
+        hide = false; scope.launch { val ok = withContext(Dispatchers.IO) { lib.hide(id, r) }; svc?.messenger?.event(if (ok) "Masqué pour tout le monde" else "Action refusée"); onDone() } }
+    if (ban) AlertDialog(onDismissRequest = { ban = false }, containerColor = Px.Card,
+        title = { Text("Bloquer $authorName ?", color = Color.White) },
+        text = { Text("Ses annonces, ses points, ses compétences, ses pages et ses fichiers disparaissent chez tout le monde, et ses nouveaux ajouts ne circulent plus. Tu pourras le débloquer depuis l'écran Modération.", color = Px.Muted) },
+        confirmButton = { TextButton(onClick = { ban = false; scope.launch { val ok = withContext(Dispatchers.IO) { lib.ban(author, authorName) }; svc?.messenger?.event(if (ok) "$authorName est bloqué sur tout le réseau" else "Action refusée"); onDone() } }) { Text("Bloquer", color = Px.Danger) } },
+        dismissButton = { TextButton(onClick = { ban = false }) { Text("Annuler", color = Px.Muted) } })
 }
 
 /** L'onglet « Quartier » de la Bibliothèque. */
@@ -201,7 +208,7 @@ private fun AdsTab(onOpenChat: (String) -> Unit) {
                 if (a.contact.isNotBlank()) Text("Où le trouver : ${a.contact}", color = Px.Accent, fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp))
                 Text("Par ${a.authorName} · publiée ${stamp(a.time)} · s'efface le ${dayText(a.until)}", color = Px.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
                 if (a.author != me) WriteButton(a.author, a.authorName) { open = null; onOpenChat(it) }
-                ItemActions(lib, a.id, a.author == me, "cette annonce", onDelete = { open = null; scope.launch(Dispatchers.IO) { lib.quartier.deleteAd(a) } }) { open = null }
+                ItemActions(lib, a.id, a.author, a.authorName, a.author == me, "cette annonce", onDelete = { open = null; scope.launch(Dispatchers.IO) { if (!lib.quartier.deleteAd(a)) svc?.messenger?.event("Impossible : vérifie la date et l'heure du téléphone") } }) { open = null }
             } },
             confirmButton = { TextButton(onClick = { open = null }) { Text("Fermer", color = Px.Muted) } })
     }
@@ -241,7 +248,7 @@ private fun AdDialog(lib: Library, onClose: () -> Unit) {
             Text("Tout le monde autour pourra lire cette annonce, même hors de tes contacts. N'y mets rien de trop personnel.", color = Px.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
         } },
         confirmButton = { TextButton(enabled = title.isNotBlank(), onClick = {
-            scope.launch { val id = withContext(Dispatchers.IO) { lib.quartier.saveAd(cat, title, text, contact, photo, days) }; svc?.messenger?.event(if (id != null) "Annonce publiée" else "Annonce impossible à publier"); if (id != null) onClose() }
+            scope.launch { val id = withContext(Dispatchers.IO) { lib.quartier.saveAd(cat, title, text, contact, photo, days) }; svc?.messenger?.event(if (id != null) "Annonce publiée" else "Annonce impossible à publier : vérifie la date et l'heure du téléphone (ou enlève la photo)"); if (id != null) onClose() }
         }) { Text("Publier", fontWeight = FontWeight.Bold) } },
         dismissButton = { TextButton(onClick = onClose) { Text("Annuler", color = Px.Muted) } })
 }
@@ -325,7 +332,7 @@ private fun MapTab() {
                 located.firstOrNull { it.first === p }?.let { (_, d, b) -> if (d != null) Text("À ${Locations.distanceText(d)} · direction ${Locations.compassText(b)}", color = Px.AccentSoft, fontSize = 14.sp) }
                 Text("Signalé par ${p.authorName} ${stamp(p.time)} · s'efface le ${dayText(p.until)}", color = Px.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
                 OutlinedButton(onClick = { openSafely(ctx, Intent(Intent.ACTION_VIEW, Uri.parse("geo:${p.lat},${p.lon}?q=${p.lat},${p.lon}(${Uri.encode(p.name)})")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Ouvrir dans une appli de cartes") }
-                ItemActions(lib, p.id, p.author == me, "ce point", onDelete = { open = null; scope.launch(Dispatchers.IO) { lib.quartier.deletePoi(p) } }) { open = null }
+                ItemActions(lib, p.id, p.author, p.authorName, p.author == me, "ce point", onDelete = { open = null; scope.launch(Dispatchers.IO) { if (!lib.quartier.deletePoi(p)) svc?.messenger?.event("Impossible : vérifie la date et l'heure du téléphone") } }) { open = null }
             } },
             confirmButton = { TextButton(onClick = { open = null }) { Text("Fermer", color = Px.Muted) } })
     }
@@ -397,7 +404,7 @@ private fun PoiDialog(lib: Library, onClose: () -> Unit) {
                 // Une position vieille de plus de 5 minutes n'est sans doute pas l'endroit où je me tiens.
                 if (l == null || System.currentTimeMillis() - l.time > 5 * 60_000L) { svc?.messenger?.event("Position introuvable : sors à ciel ouvert, attends un peu et réessaie"); busy = false; return@launch }
                 val id = withContext(Dispatchers.IO) { lib.quartier.savePoi(cat, name, text, l.latitude, l.longitude, days) }
-                svc?.messenger?.event(if (id != null) "Point ajouté à la carte" else "Point impossible à ajouter"); busy = false; if (id != null) onClose()
+                svc?.messenger?.event(if (id != null) "Point ajouté à la carte" else "Point impossible à ajouter : vérifie la date et l'heure du téléphone"); busy = false; if (id != null) onClose()
             }
         }) { Text(if (busy) "Recherche de la position…" else "Ajouter", fontWeight = FontWeight.Bold) } },
         dismissButton = { TextButton(onClick = onClose) { Text("Annuler", color = Px.Muted) } })
@@ -438,7 +445,7 @@ private fun SkillsTab(onOpenChat: (String) -> Unit) {
                 if (s.contact.isNotBlank()) Text("Où le trouver : ${s.contact}", color = Px.Accent, fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp))
                 Text("Mis à jour ${stamp(s.time)}", color = Px.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
                 if (s.author != me) WriteButton(s.author, s.authorName) { open = null; onOpenChat(it) }
-                ItemActions(lib, s.id, s.author == me, "cette fiche", onDelete = null) { open = null }
+                ItemActions(lib, s.id, s.author, s.authorName, s.author == me, "cette fiche", onDelete = null) { open = null }
             } },
             confirmButton = { TextButton(onClick = { open = null }) { Text("Fermer", color = Px.Muted) } })
     }
@@ -452,7 +459,7 @@ private fun SkillDialog(lib: Library, current: LSkill?, onClose: () -> Unit) {
     val cats = remember { mutableStateListOf<String>().apply { addAll(current?.cats ?: emptyList()) } }
     var text by remember { mutableStateOf(current?.text ?: "") }
     var contact by remember { mutableStateOf(current?.contact ?: "") }
-    fun save(list: List<String>) { scope.launch { val ok = withContext(Dispatchers.IO) { lib.quartier.saveSkills(list, text, contact) }; svc?.messenger?.event(when { !ok -> "Enregistrement impossible"; list.isEmpty() -> "Tu n'es plus dans l'annuaire"; else -> "Compétences enregistrées" }); if (ok) onClose() } }
+    fun save(list: List<String>) { scope.launch { val ok = withContext(Dispatchers.IO) { lib.quartier.saveSkills(list, text, contact) }; svc?.messenger?.event(when { !ok -> "Enregistrement impossible : vérifie la date et l'heure du téléphone"; list.isEmpty() -> "Tu n'es plus dans l'annuaire"; else -> "Compétences enregistrées" }); if (ok) onClose() } }
     AlertDialog(onDismissRequest = onClose, containerColor = Px.Card, title = { Text("Ce que je sais faire", color = Color.White) },
         text = { Column(Modifier.verticalScroll(rememberScrollState())) {
             LibRecords.SKILL_CATS.forEach { (c, l) ->

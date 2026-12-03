@@ -131,7 +131,7 @@ object LibRecords {
                     // Sous-titres : rattachés à une vidéo, et petits.
                     (!data.has("for") || (HEX32.matches(data.optString("for")) && data.optLong("s") <= Library.SUB_MAX_BYTES))
                 "rep" -> data.optString("by") == signer && HEX32.matches(data.optString("c")) && data.optString("r").length <= 200
-                // Retrait : l'auteur d'un fichier le retire de la Bibliothèque de tout le monde.
+                // Retrait : l'auteur d'un fichier le retire de la Bibliothèque (ceux qui l'ont déjà en entier le gardent).
                 "del" -> data.optString("a") == signer && HEX32.matches(data.optString("cid"))
                 // Pages (Skyblog du quartier) : une page par téléphone, des articles et des commentaires, tous signés par leur auteur.
                 "page" -> data.optString("a") == signer && data.optString("pg") == pageIdOf(signer) && data.optString("n").length in 1..80 &&
@@ -183,7 +183,11 @@ data class PendingReport(val cid: String, val reasons: List<Pair<String, String>
 /**
  * État de la modération, recalculé à partir des fiches « mod » et « rep ».
  * La décision la plus récente l'emporte, pour chaque fichier et chaque téléphone.
- * Une décision ne compte que si elle vient du super admin, ou d'un modérateur en fonction à ce moment-là.
+ * Une décision ne compte que si elle vient du super admin, ou d'un modérateur encore en fonction aujourd'hui.
+ * L'heure d'une fiche est écrite par celui qui la signe : un modérateur renvoyé pourrait la reculer pour faire croire
+ * qu'une décision date de son mandat. Règle simple et sûre : dès que le super admin renvoie un modérateur, TOUTES les
+ * décisions de ce modérateur sont ignorées (masquages et blocages compris) ; au super admin ou à un autre modérateur
+ * de refaire celles qu'il veut garder. S'il est renommé plus tard, seules ses décisions d'après la nouvelle nomination comptent.
  */
 class ModState(mods: List<LibRecord>, reports: List<LibRecord>) {
     private val intervals = HashMap<String, MutableList<LongArray>>() // id -> [début, fin (Long.MAX = en cours)]
@@ -219,8 +223,10 @@ class ModState(mods: List<LibRecord>, reports: List<LibRecord>) {
             .sortedByDescending { it.last }
     }
 
-    /** Le super admin, ou un modérateur dont le mandat couvre cette heure. */
-    fun authority(id: String, t: Long): Boolean = id == LibRecords.ADMIN_ID || intervals[id]?.any { t >= it[0] && t < it[1] } == true
+    /** Le super admin, ou un modérateur encore en fonction, pour une décision prise depuis sa nomination en cours. */
+    fun authority(id: String, t: Long): Boolean = id == LibRecords.ADMIN_ID || intervals[id]?.any { it[1] == Long.MAX_VALUE && t >= it[0] } == true
+    /** A été modérateur, et le super admin l'a renvoyé. */
+    fun isRevoked(id: String): Boolean = intervals[id]?.let { l -> l.isNotEmpty() && l.none { it[1] == Long.MAX_VALUE } } == true
     fun isModerator(id: String): Boolean = intervals[id]?.any { it[1] == Long.MAX_VALUE } == true
     fun moderators(): List<Moderator> = intervals.mapNotNull { (id, l) -> l.lastOrNull()?.let { Moderator(id, names[id] ?: "Modérateur", it[0], it[1].takeIf { e -> e != Long.MAX_VALUE }) } }
         .filter { it.until == null }.sortedBy { it.name.lowercase() }
