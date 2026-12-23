@@ -142,9 +142,7 @@ fun LibraryScreen(onOpen: (String) -> Unit, onModeration: () -> Unit, onOpenPage
                 Icon(Icons.Filled.Add, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Ajouter", fontWeight = FontWeight.Bold)
             }
         }
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(12.dp, 2.dp, 12.dp, 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Films, musique, revues, livres, applis… Les annonces, la carte et les pages sont dans l'onglet Quartier.", color = Px.Muted, fontSize = 12.sp)
-        }
+        Text("Films, musique, revues, livres, applis… Les annonces, la carte et les pages sont dans l'onglet Quartier.", color = Px.Muted, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.fillMaxWidth().padding(16.dp, 2.dp, 16.dp, 8.dp))
         if (lib == null) {
             Text("Le réseau Proximo ne tourne pas : la Bibliothèque a besoin de lui pour trouver les fichiers des voisins.", color = Px.Warn, fontSize = 14.sp, modifier = Modifier.padding(16.dp))
             return@Column
