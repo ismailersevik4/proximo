@@ -31,6 +31,7 @@ import fr.proximo.app.update.Updater
 @OptIn(kotlinx.coroutines.FlowPreview::class)
 class MeshService : Service() {
     lateinit var core: MeshCore
+    lateinit var p2p: P2pTransport
     lateinit var messenger: Messenger
     lateinit var updater: Updater
     lateinit var calls: CallManager
@@ -54,8 +55,21 @@ class MeshService : Service() {
             override fun onStatus(transport: String, enabled: Boolean, detail: String) = core.onStatus(transport, enabled, detail)
         }
         transports.add(BleTransport(this, me.id, { me.name }, holder))
-        transports.add(AwareTransport(this, me.id, { me.name }, holder))
+        val aware = AwareTransport(this, me.id, { me.name }, holder)
+        transports.add(aware)
+        p2p = P2pTransport(this, me.id, { me.name }, holder)
+        transports.add(p2p)
         core = MeshCore(this, transports)
+        p2p.core = core
+        p2p.hasAware = aware.available && Build.VERSION.SDK_INT >= 29
+        p2p.pauseAware = {
+            if (!aware.available || aware.connectedPeers().any { aware.hasFastLink(it) }) false
+            else { aware.stop(); core.onStatus(Modes.WIFI, true, "Wi-Fi de secours actif"); true }
+        }
+        p2p.resumeAware = { scope.launch { core.restart(Modes.WIFI) } } // sur le fil principal, comme les autres relances
+        p2p.reserved = { if (server.state.value.hotspot != null) "le Wi-Fi du quartier est allumé sur ce téléphone" else null }
+        p2p.callBusy = { calls.state.value.phase != fr.proximo.app.call.CallState.IDLE }
+        core.onNeedFast = { id -> p2p.open(id, P2pTransport.VIDEO, auto = true) }
         messenger = Messenger(this, core)
         updater = Updater(this, core)
         calls = CallManager(this, core)
@@ -63,16 +77,16 @@ class MeshService : Service() {
         server = fr.proximo.app.library.QuarterServer(this, library)
         games = fr.proximo.app.game.Games(this, messenger)
         Thread { games.resumeAll() }.start()
-        core.handler = { f, from -> if (calls.handle(f, from) || updater.handle(f, from) || library.handle(f, from)) true else messenger.handle(f, from) }
+        core.handler = { f, from -> if (p2p.handle(f, from) || calls.handle(f, from) || updater.handle(f, from) || library.handle(f, from)) true else messenger.handle(f, from) }
         // Dès qu'une liaison de données est ouverte : échange des cartes (clés), offre de mise à jour et catalogue de la Bibliothèque.
-        core.onLinkUp = { p -> messenger.onPeerAppeared(p); updater.onPeerAppeared(p); library.onPeerAppeared(p.id) }
+        core.onLinkUp = { p -> p2p.sayCaps(p.id); messenger.onPeerAppeared(p); updater.onPeerAppeared(p); library.onPeerAppeared(p.id) }
         // Ancienne version à portée (pas de preuve d'identité) : on lui propose seulement la mise à jour.
         core.onLimited = { id -> updater.onOldPeer(id) }
         appliedMode = effectiveMode()
         core.setMode(appliedMode)
         core.start()
         // Un changement dans les réglages (mode de connexion, relais fixe) s'applique tout de suite, sans redémarrer le réseau.
-        scope.launch { Settings.get(this@MeshService).changes.collect { val e = effectiveMode(); if (e != appliedMode) { appliedMode = e; core.setMode(e) }; applyWakeLock(); kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { server.apply() } } }
+        scope.launch { Settings.get(this@MeshService).changes.collect { val e = effectiveMode(); if (e != appliedMode) { appliedMode = e; core.setMode(e) }; applyWakeLock(); p2p.refresh(); kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { server.apply() } } }
         messenger.start()
         library.start()
         server.apply()
@@ -88,6 +102,7 @@ class MeshService : Service() {
         ContextCompat.registerReceiver(this, radioReceiver, IntentFilter().apply {
             addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
             addAction(WifiAwareManager.ACTION_WIFI_AWARE_STATE_CHANGED)
+            addAction(android.net.wifi.WifiManager.WIFI_STATE_CHANGED_ACTION)
         }, ContextCompat.RECEIVER_NOT_EXPORTED)
         running.value = this
         // Notification vivante : nombre de téléphones à portée et messages en attente.
@@ -106,7 +121,8 @@ class MeshService : Service() {
                     val st = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1)
                     if (st == BluetoothAdapter.STATE_ON || st == BluetoothAdapter.STATE_OFF) core.restart(Modes.BLE)
                 }
-                WifiAwareManager.ACTION_WIFI_AWARE_STATE_CHANGED -> core.restart(Modes.WIFI)
+                WifiAwareManager.ACTION_WIFI_AWARE_STATE_CHANGED -> if (p2p.active) p2p.awareChanged() else core.restart(Modes.WIFI)
+                android.net.wifi.WifiManager.WIFI_STATE_CHANGED_ACTION -> p2p.refresh()
             }
         }
     }
@@ -178,7 +194,8 @@ class MeshService : Service() {
     private fun goForeground(id: Int, n: Notification) {
         if (Build.VERSION.SDK_INT < 29) { startForeground(id, n); return }
         // Android 10 et 11 : sans le type « localisation », la recherche Bluetooth ne remonte plus rien écran éteint.
-        if (Build.VERSION.SDK_INT <= 30) {
+        // Android 12 : il faut la localisation pour ouvrir le Wi-Fi de secours quand l'appli est en arrière-plan.
+        if (Build.VERSION.SDK_INT <= 32) {
             try { startForeground(id, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION); return }
             catch (e: Exception) { android.util.Log.w("Proximo", "type localisation refusé", e) }
         }
@@ -191,7 +208,7 @@ class MeshService : Service() {
         val micOk = ContextCompat.checkSelfPermission(this, android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
         val type = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
             (if (on && micOk) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0) or
-            (if (Build.VERSION.SDK_INT == 30) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0)
+            (if (Build.VERSION.SDK_INT in 30..32) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0)
         try { startForeground(NOTIF_ID, serviceNotification(core.peers.value.size, core.pendingDetail.value.first), type) }
         catch (e: Exception) { android.util.Log.w("Proximo", "type micro refusé", e) }
     }

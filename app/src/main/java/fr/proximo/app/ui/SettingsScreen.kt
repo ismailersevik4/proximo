@@ -67,6 +67,11 @@ fun SettingsScreen(onBack: () -> Unit) {
             Spacer(Modifier.height(14.dp))
             Section("Bibliothèque") { LibrarySettings(settings, svc) }
             Spacer(Modifier.height(14.dp))
+            Section("Wi-Fi de secours") {
+                SwitchRow("Ouvrir un Wi-Fi quand il faut", "Pour un appel, une vidéo ou un gros fichier avec un téléphone relié seulement en Bluetooth : Proximo ouvre tout seul un petit Wi-Fi entre vous deux, puis le ferme. Appels et vidéos avec tes contacts seulement. Il faut Android 10 et le Wi-Fi allumé, même sans box.", settings.fallbackWifi) { settings.fallbackWifi = it }
+                if (settings.fallbackWifi && svc != null) svc?.p2p?.localProblem()?.let { Text("Impossible pour l'instant : $it.", color = Px.Warn, fontSize = 12.sp, modifier = Modifier.padding(16.dp, 0.dp, 16.dp, 10.dp)) }
+            }
+            Spacer(Modifier.height(14.dp))
             Section("Réseau et mises à jour") {
                 SwitchRow("Démarrer avec le téléphone", "Le réseau Proximo se lance tout seul au démarrage.", settings.autoStart) { settings.autoStart = it }
                 SwitchRow("Partager ma version aux voisins", "Un voisin qui a une version plus ancienne peut récupérer l'appli depuis mon téléphone (Wi-Fi direct ou Bluetooth).", settings.shareUpdates) { settings.shareUpdates = it }

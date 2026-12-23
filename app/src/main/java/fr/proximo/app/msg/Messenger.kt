@@ -25,6 +25,7 @@ import fr.proximo.app.core.Outbox
 import fr.proximo.app.core.Settings
 import fr.proximo.app.mesh.Frame
 import fr.proximo.app.mesh.MeshCore
+import fr.proximo.app.mesh.MeshService
 import fr.proximo.app.mesh.Peer
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -134,7 +135,7 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
     /** Peut-on envoyer une vidéo vers cette discussion maintenant ? (il faut une prise Wi-Fi direct) */
     fun canSendVideo(chat: String): Boolean = when {
         chat == Db.ALL || db.group(chat) != null -> core.wifiLinkedPeers().isNotEmpty()
-        else -> core.hasWifiLink(chat) || core.wifiLinkedPeers().isNotEmpty()
+        else -> core.hasWifiLink(chat) || core.wifiLinkedPeers().isNotEmpty() || (db.contact(chat)?.accepted == true && MeshService.instance?.p2p?.canOpen(chat) == true)
     }
     fun sendLocation(chat: String, lat: Double, lon: Double) = sendMessage(chat, Message.LOC, "$lat,$lon", null)
 
@@ -495,7 +496,7 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
                 val ms = android.os.SystemClock.elapsedRealtime() - t0
                 val relays = maxOf(if (p.size > 9) p[9].toInt() and 0xff else 0, f.hops)
                 val name = db.contact(peer)?.name ?: "ce contact"
-                val path = if (relays == 0) "en direct (" + (if (core.hasWifiLink(peer)) "Wi-Fi direct et Bluetooth" else "Bluetooth seulement") + ")" else "via $relays relais"
+                val path = if (relays == 0) "en direct (" + (if (core.hasWifiLink(peer)) "Wi-Fi et Bluetooth" else "Bluetooth seulement") + ")" else "via $relays relais"
                 val time = if (ms < 1000) "$ms ms" else "%.1f s".format(java.util.Locale.FRANCE, ms / 1000.0)
                 event("Liaison avec $name : $path · aller-retour en $time")
             }

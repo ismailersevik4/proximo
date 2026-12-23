@@ -146,7 +146,7 @@ fun ChatScreen(chat: String, onBack: (() -> Unit)?, onOpenContacts: () -> Unit, 
         isAll -> if (peers.isEmpty()) "Personne à portée pour l'instant" else "${peers.size} téléphone(s) à portée · messages publics"
         group != null -> "${group!!.members.size} membres · ${group!!.members.count { m -> peers.any { it.id == m } }} à portée"
         peer != null && peer.limited -> "Ancienne version de Proximo : il doit se mettre à jour pour recevoir tes messages"
-        peer != null -> if (peer.linked) "Joignable" + (peer.meters?.let { " · $it m" } ?: " · Wi-Fi direct") + (if (!wifiLink) (if (can) " · Bluetooth seul avec lui" else " · Bluetooth seul : ni appel ni vidéo") else "") else "À portée · liaison en attente (téléphone en veille ?)"
+        peer != null -> if (peer.linked) "Joignable" + (peer.meters?.let { " · $it m" } ?: " · Wi-Fi direct") + (if (!wifiLink) (if (can) " · Bluetooth, Wi-Fi à la demande" else " · Bluetooth seul : ni appel ni vidéo") else "") else "À portée · liaison en attente (téléphone en veille ?)"
         else -> "Hors de portée · les messages partiront dès que possible"
     }
 
@@ -201,7 +201,7 @@ fun ChatScreen(chat: String, onBack: (() -> Unit)?, onOpenContacts: () -> Unit, 
     val pickVideo = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> if (uri != null) sendVideoFrom(uri) }
     val askCameraVideo = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> if (ok) captureVideo.launch(videoUri) else svc?.messenger?.event(cameraDenied) }
     fun videoGuard(action: () -> Unit) {
-        if (svc?.messenger?.canSendVideo(chat) == true) action() else svc?.messenger?.event("Vidéo impossible pour l'instant : il faut une liaison Wi-Fi direct (le Bluetooth est trop lent). Envoie une photo ou un vocal.")
+        if (svc?.messenger?.canSendVideo(chat) == true) action() else svc?.messenger?.event("Vidéo impossible pour l'instant, le Bluetooth est trop lent" + (if (isAll || group != null) "" else svc?.p2p?.whyNot(chat)?.let { " et le Wi-Fi ne peut pas s'ouvrir : $it" } ?: "") + ". Envoie une photo ou un vocal.")
     }
 
     // Wizz (envoyé ou reçu) : la discussion tremble.
@@ -229,7 +229,7 @@ fun ChatScreen(chat: String, onBack: (() -> Unit)?, onOpenContacts: () -> Unit, 
             if (!isAll) Icon(Icons.Filled.Lock, "Chiffré", tint = Px.Accent, modifier = Modifier.size(18.dp))
             if (!isAll && group == null && contact?.blocked != true) {
                 IconButton(onClick = { if (svc?.calls?.canCall(chat) == true) svc?.calls?.call(chat) else svc?.messenger?.event(
-                    if (peer?.linked == true && !wifiLink) "Appel impossible : la liaison avec $title est en Bluetooth seulement (Wi-Fi direct absent ou éteint sur l'un des deux téléphones). Utilise le talkie-walkie."
+                    if (peer?.linked == true && !wifiLink) "Appel impossible" + (if (contact?.accepted != true) " : il faut d'abord être en contact" else svc?.p2p?.whyNot(chat)?.let { " : $it" } ?: "") + ". Utilise le talkie-walkie."
                     else "Trop loin pour un appel (pas de Wi-Fi direct, même via un voisin) : utilise le talkie-walkie") }) {
                     Icon(Icons.Filled.Call, "Appeler", tint = if (can) Px.Accent else Px.Muted)
                 }

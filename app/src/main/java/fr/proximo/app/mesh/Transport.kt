@@ -15,6 +15,8 @@ interface TransportListener {
 
 interface Transport {
     val name: String
+    /** Transport à gros débit (Wi-Fi direct ou Wi-Fi de secours) : appels, vidéos et gros fichiers y passent. */
+    val fast: Boolean get() = name == Modes.WIFI
     fun start()
     fun stop()
     /** Envoie une trame entière à un voisin connecté. Rend false si pas de liaison. */

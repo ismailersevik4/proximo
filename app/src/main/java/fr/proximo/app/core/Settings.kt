@@ -31,6 +31,11 @@ class Settings private constructor(ctx: Context) {
         get() = p.getBoolean("readReceipts", true)
         set(v) { p.edit().putBoolean("readReceipts", v).apply(); bump() }
 
+    /** Wi-Fi de secours : petit Wi-Fi ouvert tout seul avec un voisin pour un appel, une vidéo ou un gros fichier. */
+    var fallbackWifi: Boolean
+        get() = p.getBoolean("fallbackWifi", true)
+        set(v) { p.edit().putBoolean("fallbackWifi", v).apply(); bump() }
+
     /** Mode relais fixe : ce téléphone ne fait que relayer (aucune sonnerie, aucune notification, portée maximale). */
     var relayMode: Boolean
         get() = p.getBoolean("relayMode", false)

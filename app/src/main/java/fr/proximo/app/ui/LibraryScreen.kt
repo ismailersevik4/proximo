@@ -212,7 +212,7 @@ fun statusText(e: LibEntry, p: LibProgress?): Pair<String, Color> = when {
     e.local?.complete == true -> "Sur ton téléphone ✓" to Px.Ok
     p != null -> ("Réception ${p.have * 100 / maxOf(1, p.total)} %" + (p.note?.let { " · $it" } ?: "")) to Px.AccentSoft
     e.local != null -> "En pause · ${e.local.count() * 100 / maxOf(1, e.local.pieces)} %" to Px.Warn
-    e.sources > 0 -> "À portée · ${e.sources} voisin(s)" + (if (!e.item.bleOk) " · Wi-Fi direct" else "") to Px.Accent
+    e.sources > 0 -> "À portée · ${e.sources} voisin(s)" + (if (!e.item.bleOk) " · Wi-Fi" else "") to Px.Accent
     else -> "Pas à portée en ce moment" to Px.Muted
 }
 
@@ -265,7 +265,7 @@ private fun AddDialog(uri: Uri, onDismiss: () -> Unit, onAdd: (String, String, S
                         RadioButton(sc == s, { sc = s }); Text(LibScope.label(s), color = Color.White, fontSize = 14.sp)
                     }
                 }
-                if (info.second > Library.BLE_MAX_BYTES) Text("Gros fichier : il passera seulement en Wi-Fi direct.", color = Px.Muted, fontSize = 12.sp)
+                if (info.second > Library.BLE_MAX_BYTES) Text("Gros fichier : il passera seulement en Wi-Fi (Proximo l'ouvre tout seul quand il peut).", color = Px.Muted, fontSize = 12.sp)
                 Spacer(Modifier.height(8.dp))
                 Text("Partage seulement ce que tu as le droit de partager : tes propres vidéos et photos, des contenus libres de droits. Les films et la musique du commerce, c'est du piratage, même sans Internet.", color = Px.Warn, fontSize = 12.sp)
             }
@@ -376,7 +376,7 @@ fun LibraryDetail(cid: String, onBack: () -> Unit, onPlay: (String) -> Unit) {
                 l != null -> BigButton("Reprendre la réception") { scope.launch { withContext(Dispatchers.IO) { lib?.download(cid) }?.let { m -> toast(m) } } }
                 else -> {
                     BigButton("Récupérer") { scope.launch { val err = withContext(Dispatchers.IO) { lib?.download(cid) }; toast(err ?: if (e.sources > 0) "Réception lancée" else "Réception lancée : elle commencera dès qu'un voisin qui a ce fichier sera à portée") } }
-                    if (!it.bleOk) Text("Gros fichier : il arrive seulement en Wi-Fi direct (pas avec un téléphone en Bluetooth seul).", color = Px.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+                    if (!it.bleOk) Text("Gros fichier : il arrive seulement en Wi-Fi. Proximo l'ouvre tout seul avec le voisin qui a le fichier (Android 10 et Wi-Fi allumé des deux côtés).", color = Px.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
                 }
             }
             if (l != null) OutlinedButton(onClick = { confirmDelete = true }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text(if (l.own) "Ne plus partager depuis mon téléphone" else if (l.complete) "Supprimer de mon téléphone" else "Annuler et supprimer", color = Px.Danger) }

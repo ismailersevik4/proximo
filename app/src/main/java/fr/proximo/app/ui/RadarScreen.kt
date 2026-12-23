@@ -91,12 +91,14 @@ fun RadarScreen(onOpenChat: (String) -> Unit) {
         Row(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val ble = status[Modes.BLE]; val wifi = status[Modes.WIFI]
             Chip(if (ble?.enabled == true) "Bluetooth ✓" else "Bluetooth ✗", ble?.enabled == true)
-            Chip(if (wifi?.enabled == true) "Wi-Fi direct ✓" else "Wi-Fi direct ✗", wifi?.enabled == true)
+            // Sans Wi-Fi Aware, le Wi-Fi de secours s'ouvre quand il faut : ce n'est pas une panne.
+            val onDemand = wifi?.enabled != true && svc?.p2p?.ready == true
+            Chip(if (wifi?.enabled == true) "Wi-Fi direct ✓" else if (onDemand) "Wi-Fi à la demande ✓" else "Wi-Fi direct ✗", wifi?.enabled == true || onDemand)
             key(settingsTick) { Chip("Mode : " + when (settings.mode) { Modes.PORTEE -> "portée"; Modes.BATTERIE -> "batterie"; else -> "normal" }, null) }
         }
         // Tous les avertissements des transports, y compris ceux d'un Bluetooth « actif » qui ne marche qu'à moitié
         // (téléphone qui ne peut pas s'annoncer, recherche en erreur, localisation coupée…).
-        status.values.filter { !it.enabled || !it.detail.endsWith("actif") }.map { it.detail }.distinct().forEach {
+        status.filter { (k, _) -> !(k == Modes.WIFI && svc?.p2p?.ready == true) }.values.filter { !it.enabled || !it.detail.endsWith("actif") }.map { it.detail }.distinct().forEach {
             Text(it, color = Px.Warn, fontSize = 12.sp, modifier = Modifier.padding(20.dp, 8.dp, 20.dp, 0.dp))
         }
 
@@ -133,7 +135,7 @@ fun RadarScreen(onOpenChat: (String) -> Unit) {
                         color = Px.AccentSoft,
                     )
                     if (p.limited) { Spacer(Modifier.height(6.dp)); Text("Ancienne version de Proximo : ce téléphone doit se mettre à jour pour échanger des messages. Le tien lui propose la mise à jour.", color = Px.Warn, fontSize = 12.sp) }
-                    if (!canCall) { Spacer(Modifier.height(6.dp)); Text("Pas d'appel possible : il faut une liaison Wi-Fi direct (avec lui, ou avec un voisin qui l'a). Le talkie-walkie marche.", color = Px.Muted, fontSize = 12.sp) }
+                    if (!canCall) { Spacer(Modifier.height(6.dp)); Text("Pas d'appel possible" + (if (c?.accepted != true) " : il faut d'abord être en contact." else svc?.p2p?.whyNot(p.id)?.let { " : $it." } ?: ".") + " Le talkie-walkie marche.", color = Px.Muted, fontSize = 12.sp) }
                 }
             },
             confirmButton = {

@@ -4,7 +4,7 @@ Messagerie Android **sans Internet** : les téléphones se parlent directement e
 
 Conçu et développé par **Ismail Ersevik**.
 
-## Ce que fait l'appli (version 1.16.1, APK 40)
+## Ce que fait l'appli (version 1.17.0, APK 41)
 
 - **Radar** : les téléphones Proximo à portée, avec distance approximative, ceux déjà en contact et les inconnus (« ? »).
 - **Contacts** : ajout depuis le radar, par QR code ou par code `PRX-XXXX-XXXX` (l'ajout se fait dès que les deux téléphones sont à portée).
@@ -20,6 +20,7 @@ Conçu et développé par **Ismail Ersevik**.
 - **Test de liaison** vers un contact : chemin emprunté (direct ou via combien de relais) et temps d'aller-retour.
 - **Relais fixe** : un téléphone laissé branché relaie à portée maximale, sans sonner ni notifier.
 - **Bluetooth seul** : indiqué dans la discussion ; photos et vocaux plus légers quand il n'y a pas de Wi-Fi direct.
+- **Wi-Fi de secours** (1.17.0) : quand deux téléphones ne sont reliés qu'en Bluetooth (l'un des deux n'a pas le Wi-Fi Aware), Proximo ouvre tout seul un petit Wi-Fi entre eux pour un appel, une vidéo, un fichier de la Bibliothèque de plus de 1 Mo ou une mise à jour, puis le ferme quand il ne sert plus. Rien à accepter : le nom et le mot de passe, nouveaux à chaque fois, passent chiffrés par le Bluetooth. Android 10 et plus, Wi-Fi allumé, version 1.17.0 des deux côtés ; appels et vidéos entre contacts seulement ; une liaison à la fois ; désactivable dans les réglages.
 - **Groupes modifiables** : le créateur ajoute ou retire des membres (le retrait change la clé du groupe).
 - **Groupes** (clé de groupe partagée) et canal **« Tout le monde »** (public, à portée).
 - **Appels vocaux** (bêta) chiffrés de bout en bout, en Wi-Fi direct, en direct ou via un voisin relais (2 sauts).
@@ -67,7 +68,7 @@ Pour une nouvelle version : augmenter `appVersionCode` (+1) et `appVersionName` 
 ## Organisation du code
 
 - `core/` : identité et clés, chiffrement, base de données, réglages.
-- `mesh/` : trames, Bluetooth (`BleTransport`), Wi-Fi Aware (`AwareTransport`), relais et file d'attente (`MeshCore`), service de premier plan.
+- `mesh/` : trames, Bluetooth (`BleTransport`), Wi-Fi Aware (`AwareTransport`), Wi-Fi de secours (`P2pTransport`), relais et file d'attente (`MeshCore`), service de premier plan.
 - `msg/` : messagerie (contacts, groupes, messages, notifications).
 - `call/` : appels vocaux directs.
 - `update/` : mises à jour (Internet et voisin à voisin).

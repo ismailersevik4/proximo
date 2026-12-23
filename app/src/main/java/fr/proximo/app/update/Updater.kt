@@ -13,6 +13,7 @@ import fr.proximo.app.core.Hex
 import fr.proximo.app.core.Settings
 import fr.proximo.app.mesh.Frame
 import fr.proximo.app.mesh.MeshCore
+import fr.proximo.app.mesh.MeshService
 import fr.proximo.app.mesh.Peer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -228,6 +229,17 @@ class Updater(private val ctx: Context, private val core: MeshCore) {
     fun requestFromPeer(peerId: String, allowBle: Boolean = false) {
         val wifi = core.hasWifiLink(peerId)
         peerOffer.value?.let { if (it.fromPeer == peerId) lastRequested = it }
+        val w = MeshService.instance?.p2p
+        if (!wifi && !allowBle && w != null && w.canOpen(peerId)) {
+            // Wi-Fi de secours d'abord ; s'il ne s'ouvre pas, on propose le Bluetooth comme avant.
+            val offer = lastRequested ?: UpdateInfo(0, "", peerId, core.peer(peerId)?.name)
+            message.value = "Ouverture du Wi-Fi avec ${offer.peerName ?: "ce voisin"}…"
+            w.open(peerId, fr.proximo.app.mesh.P2pTransport.APK, auto = false) { ok, _ ->
+                message.value = null
+                if (ok && core.hasWifiLink(peerId)) requestFromPeer(peerId) else bleConfirm.value = offer
+            }
+            return
+        }
         if (!wifi && !allowBle) { bleConfirm.value = peerOffer.value ?: available.value ?: UpdateInfo(0, "", peerId, core.peer(peerId)?.name); return }
         bleConfirm.value = null
         if (!wifi && !core.connectedPeerIds().contains(peerId)) { message.value = "Ce voisin n'est pas joignable pour l'instant."; return }

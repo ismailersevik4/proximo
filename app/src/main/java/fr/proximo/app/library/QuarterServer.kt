@@ -117,10 +117,13 @@ class QuarterServer(private val ctx: Context, private val lib: Library) {
 
     // =============== Wi-Fi du quartier (point d'accès local d'Android) ===============
     /** Le téléphone crée son propre Wi-Fi ; Android choisit le nom et le mot de passe. */
-    fun startHotspot() {
+    fun startHotspot(retry: Boolean = false) {
         val wm = ctx.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
         if (reservation != null) return
         state.value = state.value.copy(hotspotError = null)
+        // Le Wi-Fi de secours est ouvert avec un voisin : on le ferme d'abord, la puce Wi-Fi ne fait pas les deux.
+        val w = fr.proximo.app.mesh.MeshService.instance?.p2p
+        if (w?.linkedOrOpening == true && !retry) { w.closeNow(); Handler(Looper.getMainLooper()).postDelayed({ startHotspot(retry = true) }, 3000); return }
         try {
             wm.startLocalOnlyHotspot(object : WifiManager.LocalOnlyHotspotCallback() {
                 override fun onStarted(r: WifiManager.LocalOnlyHotspotReservation) {

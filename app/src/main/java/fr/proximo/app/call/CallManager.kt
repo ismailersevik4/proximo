@@ -42,6 +42,8 @@ data class CallState(
     val speaker: Boolean = true, val muted: Boolean = false,
     /** Voisin qui relaie l'appel (null = direct). */
     val via: String? = null, val viaName: String? = null,
+    /** Pendant SEARCHING : le Wi-Fi de secours est en train de s'ouvrir avec lui. */
+    val opening: Boolean = false,
 ) {
     companion object { const val IDLE = 0; const val RINGING_IN = 1; const val RINGING_OUT = 2; const val ACTIVE = 3; const val SEARCHING = 4 }
 }
@@ -75,7 +77,8 @@ class CallManager(private val ctx: Context, private val core: MeshCore) {
     private var lastRecvSeq = -1
 
     /** Un appel est possible en direct (prise Wi-Fi) ou peut-être via un voisin (il faut au moins une prise Wi-Fi). */
-    fun canCall(peerId: String): Boolean = contactKey(peerId) != null && (core.hasWifiLink(peerId) || core.wifiLinkedPeers().isNotEmpty())
+    fun canCall(peerId: String): Boolean = contactKey(peerId) != null && (core.hasWifiLink(peerId) || core.wifiLinkedPeers().isNotEmpty() || (db.contact(peerId)?.accepted == true && p2p?.canOpen(peerId) == true))
+    private val p2p get() = MeshService.instance?.p2p
 
     private fun contactKey(peerId: String): ByteArray? = db.contact(peerId)?.dhPub?.takeIf { it.size == 32 } ?: MeshService.instance?.messenger?.cards?.get(peerId)?.dhPub
     private fun contactSigKey(peerId: String): ByteArray? = db.contact(peerId)?.sigPub?.takeIf { it.size == 32 } ?: MeshService.instance?.messenger?.cards?.get(peerId)?.sigPub
@@ -114,9 +117,27 @@ class CallManager(private val ctx: Context, private val core: MeshCore) {
         if (db.contact(peerId)?.blocked == true) { MeshService.instance?.messenger?.event("$name est bloqué : débloque-le pour l'appeler"); return }
         if (db.contact(peerId)?.accepted != true) { MeshService.instance?.messenger?.event("L'appel marchera quand $name sera dans tes contacts (demande acceptée)"); return }
         if (core.hasWifiLink(peerId)) { startOutgoing(peerId, name, null); return }
-        // Pas de prise directe : on demande aux voisins Wi-Fi s'ils ont une prise avec lui.
+        // Il est à portée en Bluetooth : on ouvre un petit Wi-Fi avec lui (Wi-Fi de secours), puis ça sonne.
+        val w = p2p
+        if (w != null && w.canOpen(peerId)) {
+            val st = CallState(CallState.SEARCHING, peerId, name, System.currentTimeMillis(), opening = true)
+            state.value = st
+            w.open(peerId, fr.proximo.app.mesh.P2pTransport.CALL, auto = false) { ok, why ->
+                handler.post {
+                    if (state.value != st) return@post // annulé entre-temps
+                    state.value = CallState(CallState.IDLE, "", "", 0)
+                    if (ok && core.hasWifiLink(peerId)) startOutgoing(peerId, name, null) else callViaNeighbour(peerId, name, why)
+                }
+            }
+            return
+        }
+        callViaNeighbour(peerId, name, null)
+    }
+
+    /** Pas de prise directe : on demande aux voisins Wi-Fi s'ils ont une prise avec lui. */
+    private fun callViaNeighbour(peerId: String, name: String, why: String?) {
         val candidates = core.wifiLinkedPeers().filter { it != peerId }
-        if (candidates.isEmpty()) { MeshService.instance?.messenger?.event("Trop loin pour un appel : utilise le talkie-walkie"); return }
+        if (candidates.isEmpty()) { MeshService.instance?.messenger?.event(if (why != null) "Appel impossible : $why. Le talkie-walkie marche." else "Trop loin pour un appel : utilise le talkie-walkie"); return }
         state.value = CallState(CallState.SEARCHING, peerId, name, System.currentTimeMillis())
         for (r in candidates) sendJson(r, JSONObject().put("c", "probe").put("to", peerId), null)
         handler.postDelayed({

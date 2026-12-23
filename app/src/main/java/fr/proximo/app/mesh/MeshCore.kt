@@ -112,7 +112,7 @@ class MeshCore(private val ctx: Context, private val transports: List<Transport>
     /** Voisins reliés sans preuve d'identité (ancienne version) et qui ne sont prouvés par aucun transport. */
     fun limitedPeerIds(): Set<String> { val ok = connectedPeerIds(); return transports.flatMap { it.limitedPeers() }.filter { it !in ok }.toSet() }
     /** Vrai si une prise Wi-Fi est ouverte avec ce voisin, même sans preuve d'identité (pour lui envoyer une mise à jour). */
-    fun hasUpdateLink(peerId: String): Boolean = transports.any { it.name == Modes.WIFI && it.hasUpdateLink(peerId) }
+    fun hasUpdateLink(peerId: String): Boolean = transports.any { it.fast && it.hasUpdateLink(peerId) }
 
     /** Accusé de réception signé par moi (le destinataire) : l'expéditeur vérifie qu'il vient bien de moi. */
     fun ackFrame(to: ByteArray, fid: ByteArray, hops: Int): Frame =
@@ -129,7 +129,7 @@ class MeshCore(private val ctx: Context, private val transports: List<Transport>
         return try { Identity.idOf(pub) == f.fromHex && Crypto.verify(pub, ACK_PREFIX + p.copyOfRange(0, 16), p.copyOfRange(17, 81)) } catch (e: Exception) { false }
     }
     /** Vrai si une prise Wi-Fi direct (gros débit) est ouverte avec ce voisin. */
-    fun hasWifiLink(peerId: String): Boolean = transports.any { it.name == Modes.WIFI && it.hasFastLink(peerId) }
+    fun hasWifiLink(peerId: String): Boolean = transports.any { it.fast && it.hasFastLink(peerId) }
     /** Voisins avec une prise Wi-Fi direct ouverte. */
     fun wifiLinkedPeers(): List<String> = peerMap.keys.filter { hasWifiLink(it) }
 
@@ -201,6 +201,8 @@ class MeshCore(private val ctx: Context, private val transports: List<Transport>
         }
     }
 
+    /** Une de mes vidéos attend une prise Wi-Fi avec ce voisin, qui est à portée : le Wi-Fi de secours peut s'ouvrir. */
+    var onNeedFast: ((String) -> Unit)? = null
     /** Prévenu quand un voisin est relié sans preuve d'identité (ancienne version) : on lui propose la mise à jour. */
     var onLimited: ((String) -> Unit)? = null
 
@@ -404,12 +406,11 @@ class MeshCore(private val ctx: Context, private val transports: List<Transport>
         // de la mise à jour (offre, demande, accusés) passent par n'importe quelle liaison.
         val apkBig = type == Frame.APK && data.size > 2000 && (flags and Frame.FLAG_ALLOW_BLE) == 0
         if (type == Frame.CALL || apkBig || (flags and Frame.FLAG_WIFI_ONLY) != 0) {
-            val t = transports.firstOrNull { it.name == Modes.WIFI } ?: return false
             // (Une mise à jour peut partir par une prise sans preuve d'identité : c'est ainsi qu'une ancienne version se met à jour.)
-            return (if (type == Frame.APK) t.hasUpdateLink(peerId) else t.hasFastLink(peerId)) && t.send(peerId, data)
+            return transports.any { t -> t.fast && (if (type == Frame.APK) t.hasUpdateLink(peerId) else t.hasFastLink(peerId)) && t.send(peerId, data) }
         }
         // Wi-Fi d'abord pour les grosses trames, Bluetooth d'abord pour les petites.
-        val ordered = if (data.size > 600) transports.sortedByDescending { it.name == Modes.WIFI } else transports.sortedByDescending { it.name == Modes.BLE }
+        val ordered = if (data.size > 600) transports.sortedByDescending { it.fast } else transports.sortedByDescending { it.name == Modes.BLE }
         for (t in ordered) if ((type == Frame.APK || t.connectedPeers().contains(peerId)) && t.send(peerId, data)) return true
         return false
     }
@@ -457,9 +458,9 @@ class MeshCore(private val ctx: Context, private val transports: List<Transport>
                 // Inventaire demandé à ce voisin : les gros messages attendent sa réponse (4 s au plus) ; les petits et les SOS partent.
                 if (o.size > 300 && o.type != Frame.SOS && (invWait[p] ?: 0L) > now) continue
                 if (o.size > 600 && p in refusedBig) continue
-                if (o.fid in wifiOnly && !hasWifiLink(p)) continue // vidéo : Wi-Fi direct seulement
+                if (o.fid in wifiOnly && !hasWifiLink(p)) { if (o.mine && p == o.dest) onNeedFast?.invoke(p); continue } // vidéo : Wi-Fi seulement
                 val d = data ?: db.outboxData(o.fid)?.also { data = it } ?: break
-                if (d.size > 6 && (d[6].toInt() and Frame.FLAG_WIFI_ONLY) != 0) { wifiOnly.add(o.fid); if (!hasWifiLink(p)) continue }
+                if (d.size > 6 && (d[6].toInt() and Frame.FLAG_WIFI_ONLY) != 0) { wifiOnly.add(o.fid); if (!hasWifiLink(p)) { if (o.mine && p == o.dest) onNeedFast?.invoke(p); continue } }
                 if (!sendTo(p, d)) { if (d.size > 600) refusedBig.add(p) }
                 else {
                     o.sentTo.add(p); changed = true

@@ -14,6 +14,7 @@ import fr.proximo.app.core.Identity
 import fr.proximo.app.core.Settings
 import fr.proximo.app.mesh.Frame
 import fr.proximo.app.mesh.MeshCore
+import fr.proximo.app.mesh.MeshService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -328,6 +329,8 @@ class Library(private val ctx: Context, private val core: MeshCore) {
         var have = 0
         var lastSave = 0L
         var lastHlAsk = 0L
+        /** Dernière demande de Wi-Fi de secours pour ce fichier. */
+        var lastWifiAsk = 0L
         val focus = ArrayDeque<Int>()
         var bytesWindow = 0L
         var windowStart = System.currentTimeMillis()
@@ -450,7 +453,22 @@ class Library(private val ctx: Context, private val core: MeshCore) {
             }
             var sources = sourcesFor(cid, linked).filter { d.item.bleOk || core.hasWifiLink(it) }
             var note: String? = null
-            if (sources.isEmpty()) note = if (sourcesFor(cid, linked).isNotEmpty()) "Le voisin qui l'a n'est relié qu'en Bluetooth : ce fichier est trop gros, il faut le Wi-Fi direct" else "En attente d'un voisin qui a ce fichier"
+            if (sources.isEmpty()) note = if (sourcesFor(cid, linked).isNotEmpty()) "Le voisin qui l'a n'est relié qu'en Bluetooth : ce fichier est trop gros, il faut le Wi-Fi" else "En attente d'un voisin qui a ce fichier"
+            // Personne en Wi-Fi alors qu'il reste plus de 1 Mo : on ouvre le Wi-Fi de secours avec un voisin qui a le fichier.
+            val left = (d.item.pieces - d.have).toLong() * d.item.pieceSize
+            if (left > 1_000_000L) MeshService.instance?.p2p?.let { w ->
+                val all = sourcesFor(cid, linked)
+                if (all.isNotEmpty() && all.none { core.hasWifiLink(it) }) {
+                    val opening = w.openingWith
+                    if (opening != null && opening in all) note = "Ouverture du Wi-Fi avec ce voisin…"
+                    else if (now - d.lastWifiAsk > 15_000) {
+                        d.lastWifiAsk = now
+                        all.filter { w.canOpen(it) }.let { l -> l.firstOrNull { avail[it]?.complete?.contains(cid) == true } ?: l.firstOrNull() }
+                            ?.let { w.open(it, fr.proximo.app.mesh.P2pTransport.LIB, auto = true) }
+                    }
+                    if (note != null && opening == null && !d.item.bleOk) w.whyNot(all.first())?.let { note = "Trop gros pour le Bluetooth, il faut le Wi-Fi : $it" }
+                }
+            }
             // Liste des empreintes des morceaux : demandée une fois au premier voisin qui a le fichier.
             if (d.hl == null) {
                 if (sources.isNotEmpty() && now - d.lastHlAsk > 10_000) {
