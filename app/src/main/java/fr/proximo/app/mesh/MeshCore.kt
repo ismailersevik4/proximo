@@ -130,6 +130,8 @@ class MeshCore(private val ctx: Context, private val transports: List<Transport>
     }
     /** Vrai si une prise Wi-Fi direct (gros débit) est ouverte avec ce voisin. */
     fun hasWifiLink(peerId: String): Boolean = transports.any { it.fast && it.hasFastLink(peerId) }
+    /** Vrai si la liaison Bluetooth avec ce voisin est ouverte et prouvée. */
+    fun hasBleLink(peerId: String): Boolean = transports.any { it.name == Modes.BLE && peerId in it.connectedPeers() }
     /** Voisins avec une prise Wi-Fi direct ouverte. */
     fun wifiLinkedPeers(): List<String> = peerMap.keys.filter { hasWifiLink(it) }
 

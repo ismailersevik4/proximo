@@ -70,6 +70,14 @@ fun SettingsScreen(onBack: () -> Unit) {
             Section("Wi-Fi de secours") {
                 SwitchRow("Ouvrir un Wi-Fi quand il faut", "Pour un appel, une vidéo ou un gros fichier avec un téléphone relié seulement en Bluetooth : Proximo ouvre tout seul un petit Wi-Fi entre vous deux, puis le ferme. Appels et vidéos avec tes contacts seulement. Il faut Android 10 et le Wi-Fi allumé, même sans box.", settings.fallbackWifi) { settings.fallbackWifi = it }
                 if (settings.fallbackWifi && svc != null) svc?.p2p?.localProblem()?.let { Text("Impossible pour l'instant : $it.", color = Px.Warn, fontSize = 12.sp, modifier = Modifier.padding(16.dp, 0.dp, 16.dp, 10.dp)) }
+                Row(Modifier.fillMaxWidth().padding(16.dp, 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) { Text("Journal du Wi-Fi de secours", color = Color.White); Text("Si ça ne marche pas : les étapes des derniers essais. Ni message, ni mot de passe, ni pseudo dedans.", color = Px.Muted, fontSize = 12.sp) }
+                    TextButton(onClick = {
+                        fr.proximo.app.mesh.P2pLog.init(ctx)
+                        val i = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT, fr.proximo.app.mesh.P2pLog.text())
+                        try { ctx.startActivity(android.content.Intent.createChooser(i, "Envoyer le journal")) } catch (_: Exception) {}
+                    }) { Text("Envoyer") }
+                }
             }
             Spacer(Modifier.height(14.dp))
             Section("Réseau et mises à jour") {

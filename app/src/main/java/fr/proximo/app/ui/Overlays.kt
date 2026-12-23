@@ -144,7 +144,7 @@ fun CallScreen(s: CallState) {
             if (s.phase == CallState.ACTIVE) {
                 CallButton(if (s.muted) Icons.Filled.MicOff else Icons.Filled.Mic, if (s.muted) "Micro coupé" else "Micro", if (s.muted) Px.Warn else Px.Card2) { calls?.toggleMute() }
                 CallButton(Icons.Filled.CallEnd, "Raccrocher", Px.Danger) { calls?.hangup() }
-                CallButton(Icons.Filled.VolumeUp, if (s.speaker) "Haut-parleur" else "Écouteur", if (s.speaker) Px.AccentDark else Px.Card2) { calls?.toggleSpeaker() }
+                CallButton(Icons.Filled.VolumeUp, "Haut-parleur", if (s.speaker) Px.AccentDark else Px.Card2) { calls?.toggleSpeaker() }
             } else if (s.phase == CallState.RINGING_IN) {
                 CallButton(Icons.Filled.CallEnd, "Refuser", Px.Danger) { calls?.reject() }
                 CallButton(Icons.Filled.Call, "Répondre", Px.Ok) { calls?.accept() }

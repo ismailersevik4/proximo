@@ -10,7 +10,6 @@ import android.net.wifi.p2p.WifiP2pManager
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
-import android.util.Log
 import androidx.core.content.ContextCompat
 import fr.proximo.app.core.B64
 import fr.proximo.app.core.Crypto
@@ -34,19 +33,21 @@ import java.util.concurrent.TimeUnit
  * Wi-Fi de secours : un petit Wi-Fi ouvert à la demande entre deux téléphones quand le Wi-Fi Aware manque à l'un des deux.
  *  - Android 10 et plus : un téléphone crée un groupe Wi-Fi P2P avec un nom et un mot de passe tirés au hasard, l'autre
  *    les reçoit chiffrés par la liaison déjà prouvée (Bluetooth) et s'y connecte. Personne n'a rien à accepter.
+ *  - Ces codes partent AVANT l'ouverture du Wi-Fi, et on attend le « bien reçu » : ouvrir le Wi-Fi peut faire tomber le Bluetooth
+ *    quelques secondes (une seule antenne pour les deux). Ensuite, plus rien d'indispensable ne passe par le Bluetooth.
  *  - Celui qui demande crée le Wi-Fi ; si ça échoue, on essaie une fois dans l'autre sens.
  *  - Une seule liaison à la fois, fermée toute seule quand elle ne sert plus.
  *
  * Trames WLINK (directes) :
- *   {"c":"cap","ok":1,"aw":0}                         capacités, à l'ouverture d'une liaison et quand elles changent
- *   {"d":<scellé pour le destinataire>,"s":<signature>}  tout le reste ; dedans : join, make, go, no
+ *   {"c":"cap","ok":1,"aw":0,"v":2}                        capacités, à l'ouverture d'une liaison et quand elles changent
+ *   {"d":<scellé pour le destinataire>,"s":<signature>}  tout le reste ; dedans : join, go, fq, make, no
  */
 @SuppressLint("MissingPermission", "NewApi")
 class P2pTransport(private val ctx: Context, private val myId: String, private val myName: () -> String, private val listener: TransportListener) : Transport {
     override val name = NAME
     override val fast = true
-    private val tag = "ProximoP2p"
     private val db = Db.get(ctx)
+    init { P2pLog.init(ctx) }
     private val me = Identity.get(ctx)
     private val settings = Settings.get(ctx)
     private val auth = LinkAuth(ctx)
@@ -70,7 +71,7 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
     var pauseAware: () -> Boolean = { false }
     var resumeAware: () -> Unit = {}
 
-    private class Cap(val ok: Boolean, val aware: Boolean)
+    private class Cap(val ok: Boolean, val aware: Boolean, val version: Int)
     private val caps = ConcurrentHashMap<String, Cap>()
     private val capSentAt = ConcurrentHashMap<String, Long>()
     private var lastReady: Boolean? = null
@@ -86,8 +87,11 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
         var connecting = false
         /** À quoi je réponds (join ou make), et si mon « non » est déjà parti. */
         var kind = "join"; var saidNo = false
-        var joinSeen = false
-        var freq = 0
+        /** L'autre téléphone a bien reçu les codes. */
+        var going = false
+        /** Côté invité : à lancer dès que l'autre annonce que son Wi-Fi est ouvert. */
+        var onOpen: (() -> Unit)? = null
+        @Volatile var freq = 0
         var server: ServerSocket? = null
         val queue = LinkedBlockingDeque<ByteArray>()
         @Volatile var sock: Socket? = null
@@ -133,7 +137,7 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
         val c = caps[peerId]
         return when {
             peerId !in core.connectedPeerIds() -> "il n'est pas relié pour l'instant"
-            c == null -> "l'autre téléphone doit avoir Proximo 1.17.0 ou plus récent"
+            c == null || c.version < VERSION -> "l'autre téléphone doit avoir Proximo 1.17.1 ou plus récent"
             hasAware && c.aware -> "la liaison Wi-Fi direct entre vous n'est pas encore ouverte"
             !c.ok -> "l'autre téléphone ne le permet pas (Wi-Fi éteint, réglage désactivé ou Android trop ancien)"
             db.contact(peerId)?.blocked == true -> "ce contact est bloqué"
@@ -145,7 +149,7 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
     /** Dit à ce voisin ce que ce téléphone sait faire (à l'ouverture d'une liaison). */
     fun sayCaps(peerId: String) {
         capSentAt[peerId] = System.currentTimeMillis()
-        val j = JSONObject().put("c", "cap").put("ok", if (ready) 1 else 0).put("aw", if (hasAware) 1 else 0)
+        val j = JSONObject().put("c", "cap").put("ok", if (ready) 1 else 0).put("aw", if (hasAware) 1 else 0).put("v", VERSION)
         core.sendTo(peerId, frame(peerId, j.toString().toByteArray()))
     }
     /** Wi-Fi allumé ou éteint, réglage changé : les voisins sont prévenus si ça change quelque chose. */
@@ -177,6 +181,14 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
         return true
     }
 
+    /** Pendant l'ouverture, note dans le journal si le Bluetooth avec lui tombe ou revient. */
+    private fun watchBle(s: Session, last: Boolean?) {
+        if (session !== s || s.linked) return
+        val on = core.hasBleLink(s.peer)
+        if (on != last) P2pLog.add(if (on) "Bluetooth relié" else "Bluetooth coupé")
+        h.postDelayed({ watchBle(s, on) }, 500)
+    }
+
     private val tick = object : Runnable {
         override fun run() {
             if (!running) return
@@ -184,7 +196,7 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
             session?.let { s ->
                 if (s.linked) {
                     listener.onPeerSeen(s.peer, null, Modes.WIFI, 0)
-                    if (now - s.lastUse > IDLE_MS && !callBusy()) { Log.i(tag, "plus utilisé : fermeture"); end(s, null) }
+                    if (now - s.lastUse > IDLE_MS && !callBusy()) { P2pLog.add("plus utilisé : fermeture"); end(s, null) }
                 } else if (now - s.started > TOTAL_MS) fail(s, "ça a pris trop de temps")
             }
             refresh()
@@ -218,8 +230,9 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
         val s = Session(Hex.enc(Crypto.random(8)), peerId, why, true)
         s.waiters.add(done)
         session = s
-        Log.i(tag, "ouverture avec $peerId ($why)")
-        prepare(s) { createGroup(s) { ok -> if (ok) sendJoin(s) else swap(s) } }
+        P2pLog.add("— ouverture demandée ($why)")
+        watchBle(s, null)
+        prepare(s) { offer(s) }
     }
 
     /** Une liaison encore utile (en ouverture, appel en cours, ou transfert dans les 15 dernières secondes) n'est pas prise par un autre. */
@@ -247,7 +260,7 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
         val k = keys(f.fromHex) ?: return null
         val head = AAD + f.from + Hex.dec(myId)
         val d = B64.dec(j.getString("d"))
-        if (!Crypto.verify(k.second, head + d, B64.dec(j.getString("s")))) { Log.w(tag, "message mal signé de ${f.fromHex}"); return null }
+        if (!Crypto.verify(k.second, head + d, B64.dec(j.getString("s")))) { P2pLog.add("message mal signé"); return null }
         return Crypto.openWith(me.dhPriv, me.dhPub, d, head)?.let { JSONObject(String(it)) }
     }
 
@@ -259,13 +272,13 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
         try {
             val j = JSONObject(String(f.payload))
             if (j.optString("c") == "cap") {
-                caps[from] = Cap(j.optInt("ok") == 1, j.optInt("aw") == 1)
+                caps[from] = Cap(j.optInt("ok") == 1, j.optInt("aw") == 1, j.optInt("v", 1))
                 if (System.currentTimeMillis() - (capSentAt[from] ?: 0L) > 60_000) sayCaps(from)
                 return true
             }
             val m = open(f, j) ?: return true
-            h.post { try { onMessage(from, m) } catch (e: Exception) { Log.w(tag, "message", e) } }
-        } catch (e: Exception) { Log.w(tag, "trame", e) }
+            h.post { try { onMessage(from, m) } catch (e: Exception) { P2pLog.add("message" + " : $e") } }
+        } catch (e: Exception) { P2pLog.add("trame" + " : $e") }
         return true
     }
 
@@ -274,8 +287,10 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
         if (sid.length != 16) return
         val s = session?.takeIf { it.sid == sid && it.peer == from }
         when (c) {
-            // Il a bien reçu mon invitation : il se connecte.
-            "go" -> s?.joinSeen = true
+            // Il a bien reçu mes codes : je peux ouvrir le Wi-Fi.
+            "go" -> if (s != null && !s.going) { P2pLog.add("codes bien reçus par l'autre"); s.going = true; launchGroup(s) }
+            // Fréquence du Wi-Fi ouvert : aide à le trouver plus vite, pas indispensable.
+            "fq" -> if (s != null) { s.freq = m.optInt("f"); s.onOpen?.invoke() }
             "no" -> if (s != null && !s.linked) {
                 // Un « non » en retard, venu d'avant le changement de sens, ne compte plus.
                 if (s.iAsked && (m.optString("k") == "make") != s.swapped) return
@@ -284,9 +299,8 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
             }
             "join", "make" -> {
                 // Chaque invitation ne sert qu'une fois (elle peut arriver deux fois : la première réponse s'est perdue).
-                if (!seenMsgs.add("$c|$sid")) { if (c == "join" && s != null) tell(from, JSONObject().put("c", "go").put("sid", sid)); return }
+                if (!seenMsgs.add("$c|$sid")) { if (c == "join" && s != null && s.connecting) tell(from, JSONObject().put("c", "go").put("sid", sid)); return }
                 while (seenMsgs.size > 500) seenMsgs.remove(seenMsgs.first())
-                if (c == "join") tell(from, JSONObject().put("c", "go").put("sid", sid))
                 incoming(from, m, c, sid, 0)
             }
         }
@@ -332,23 +346,40 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
         s.kind = c
         s.waiters.addAll(carried); carried.clear()
         session = s
-        Log.i(tag, "invitation de $from ($why, $c)")
+        P2pLog.add("— invitation reçue ($why, $c)")
+        watchBle(s, null)
         if (c == "join") join(s, m)
-        else prepare(s) { createGroup(s) { ok -> if (ok) sendJoin(s) else fail(s, null) } }
+        else prepare(s) { offer(s) }
     }
     /** Ceux qui attendaient ma demande, abandonnée au profit de celle de l'autre téléphone. */
     private val carried = ArrayList<(Boolean, String?) -> Unit>()
 
-    private fun sendJoin(s: Session) {
-        val port = s.server?.localPort ?: return fail(s, null)
+    /** Je serai le créateur : les codes partent d'abord (répétés jusqu'au « bien reçu »), le Wi-Fi s'ouvre ensuite. */
+    private fun offer(s: Session) {
+        val step = ++s.step
+        s.going = false
+        s.ssid = "DIRECT-" + rnd(2) + MARK + rnd(4); s.pass = rnd(20)
+        if (!listen(s)) { fail(s, null); return }
+        val j = JSONObject().put("c", "join").put("sid", s.sid).put("why", s.why).put("n", s.ssid).put("p", s.pass).put("port", s.server?.localPort ?: 0)
+        fun again(n: Int) {
+            if (session !== s || s.step != step || s.going) return
+            if (n > 6) { fail(s, "l'autre téléphone ne répond pas (liaison Bluetooth instable), réessaie"); return }
+            val sent = tell(s.peer, j)
+            P2pLog.add("envoi des codes, essai $n" + if (sent) "" else " : Bluetooth pas relié")
+            h.postDelayed({ again(n + 1) }, 2500)
+        }
+        again(1)
+    }
+
+    private fun launchGroup(s: Session) {
         val step = s.step
-        s.joinSeen = false
-        val j = JSONObject().put("c", "join").put("sid", s.sid).put("why", s.why).put("n", s.ssid).put("p", s.pass).put("port", port).put("fq", s.freq)
-        if (!tell(s.peer, j)) { fail(s, "la liaison Bluetooth avec lui est tombée"); return }
-        h.postDelayed({ if (session === s && s.step == step && !s.linked && !s.joinSeen) tell(s.peer, j) }, 6000)
-        h.postDelayed({ if (session === s && s.step == step && !s.linked && !s.joinSeen) fail(s, "l'autre téléphone ne répond pas") }, 14_000)
-        // Il a dit oui mais n'arrive jamais (il est parti, ou sa réponse « non » s'est perdue).
-        h.postDelayed({ if (session === s && s.step == step && !s.linked) { if (s.iAsked) swap(s) else fail(s, null) } }, 40_000)
+        createGroup(s) { ok ->
+            if (session !== s || s.step != step || s.linked) return@createGroup
+            if (!ok) { if (s.iAsked) swap(s) else fail(s, null); return@createGroup }
+            P2pLog.add("petit Wi-Fi ouvert (${s.freq} MHz), j'attends l'autre")
+            tell(s.peer, JSONObject().put("c", "fq").put("sid", s.sid).put("f", s.freq))
+            h.postDelayed({ if (session === s && s.step == step && !s.linked) { P2pLog.add("l'autre n'est pas arrivé"); if (s.iAsked) swap(s) else fail(s, null) } }, 36_000)
+        }
     }
 
     /** La création ou la connexion a échoué : on demande une fois à l'autre téléphone de créer le Wi-Fi à ma place. */
@@ -359,12 +390,16 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
         val step = s.step
         try { s.server?.close() } catch (_: Exception) {}
         s.server = null
-        Log.i(tag, "essai dans l'autre sens")
-        dropGroup {
-            if (session !== s || s.step != step) return@dropGroup
-            if (!tell(s.peer, JSONObject().put("c", "make").put("sid", s.sid).put("why", s.why))) { fail(s, "la liaison Bluetooth avec lui est tombée"); return@dropGroup }
-            h.postDelayed({ if (session === s && s.step == step && !s.connecting && !s.linked) fail(s, reason("fail")) }, 25_000)
+        P2pLog.add("essai dans l'autre sens")
+        val j = JSONObject().put("c", "make").put("sid", s.sid).put("why", s.why)
+        // Répété : le Bluetooth a pu tomber et met quelques secondes à revenir.
+        fun again(n: Int) {
+            if (session !== s || s.step != step || s.connecting) return
+            if (n > 10) { fail(s, reason("fail")); return }
+            tell(s.peer, j)
+            h.postDelayed({ again(n + 1) }, 3000)
         }
+        dropGroup { again(1) }
     }
 
     // ---------------- groupe Wi-Fi P2P ----------------
@@ -389,15 +424,14 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
                     } else if (g != null) dropGroup { if (session === s) then() }
                     else then()
                 }
-            } catch (e: Exception) { Log.w(tag, "préparation", e); fail(s, reason("fail")) }
+            } catch (e: Exception) { P2pLog.add("préparation" + " : $e"); fail(s, reason("fail")) }
         }, if (stopped) 1200 else 0)
     }
 
     private fun createGroup(s: Session, cb: (Boolean) -> Unit) {
         val m = mgr; val ch = channel
         if (m == null || ch == null) { cb(false); return }
-        val step = ++s.step
-        s.ssid = "DIRECT-" + rnd(2) + MARK + rnd(4); s.pass = rnd(20)
+        val step = s.step
         val until = System.currentTimeMillis() + 12_000
         fun alive() = session === s && s.step == step
         fun poll() {
@@ -406,9 +440,9 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
                 if (!alive()) return@requestGroupInfo
                 if (g != null && g.isGroupOwner && g.networkName == s.ssid) {
                     s.freq = if (Build.VERSION.SDK_INT >= 29) g.frequency else 0
-                    if (listen(s)) cb(true) else cb(false)
+                    cb(true)
                 } else if (System.currentTimeMillis() < until) h.postDelayed({ poll() }, 400)
-                else { Log.w(tag, "groupe jamais prêt"); cb(false) }
+                else { P2pLog.add("groupe jamais prêt"); cb(false) }
             }
         }
         fun attempt(n: Int) {
@@ -418,12 +452,12 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
                 m.createGroup(ch, cfg, object : WifiP2pManager.ActionListener {
                     override fun onSuccess() { poll() }
                     override fun onFailure(reason: Int) {
-                        Log.w(tag, "création refusée ($reason), essai $n")
+                        P2pLog.add("création refusée ($reason), essai $n")
                         if (!alive()) return
                         if (n < 3 && reason != WifiP2pManager.P2P_UNSUPPORTED) h.postDelayed({ attempt(n + 1) }, 1500) else cb(false)
                     }
                 })
-            } catch (e: Exception) { Log.w(tag, "création", e); cb(false) }
+            } catch (e: Exception) { P2pLog.add("création" + " : $e"); cb(false) }
         }
         attempt(1)
     }
@@ -438,36 +472,44 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
             }
         }
         true
-    } catch (e: Exception) { Log.w(tag, "écoute", e); false }
+    } catch (e: Exception) { P2pLog.add("écoute" + " : $e"); false }
 
     /** Côté invité : rejoint le Wi-Fi dont le nom et le mot de passe viennent d'arriver. */
     private fun join(s: Session, m: JSONObject) {
-        val ssid = m.optString("n"); val pass = m.optString("p"); val port = m.optInt("port"); val freq = m.optInt("fq")
+        val ssid = m.optString("n"); val pass = m.optString("p"); val port = m.optInt("port")
         if (!SSID_OK.matches(ssid) || pass.length !in 8..63 || port !in 1..65535) { fail(s, null); return }
         s.ssid = ssid; s.pass = pass; s.connecting = true
         val step = ++s.step
-        prepare(s) { if (s.step == step) connect(s, port, freq) }
+        P2pLog.add("codes reçus, je préviens l'autre puis je rejoins son Wi-Fi")
+        tell(s.peer, JSONObject().put("c", "go").put("sid", s.sid))
+        // Je pars dès que l'autre annonce que son Wi-Fi est ouvert ; sans nouvelles (Bluetooth tombé), au bout de 6 s quand même.
+        val begin = { if (session === s && s.step == step && s.onOpen != null) { s.onOpen = null; prepare(s) { if (s.step == step) connect(s, port, 1) } } }
+        s.onOpen = begin
+        h.postDelayed(begin, 6000)
     }
 
-    private fun connect(s: Session, port: Int, freq: Int) {
+    /** Trois essais : le Wi-Fi de l'autre peut mettre quelques secondes à apparaître. */
+    private fun connect(s: Session, port: Int, n: Int) {
         val m = mgr; val ch = channel
         val step = ++s.step
+        // Fréquence annoncée aux essais 1 et 3 si elle est arrivée, recherche complète sinon.
+        val freq = if (n % 2 == 1) s.freq else 0
         fun alive() = session === s && s.step == step
         fun failed() {
             if (!alive()) return
-            if (freq > 0) { dropGroup { if (alive()) connect(s, port, 0) }; return } // la fréquence annoncée ne convient pas : recherche complète
-            fail(s, reason("fail"))
+            if (n < 3) dropGroup { if (alive()) connect(s, port, n + 1) } else fail(s, reason("fail"))
         }
         if (m == null || ch == null) { fail(s, reason("fail")); return }
-        val until = System.currentTimeMillis() + 13_000
+        P2pLog.add("connexion, essai $n" + if (freq > 0) " ($freq MHz)" else "")
+        val until = System.currentTimeMillis() + 11_000
         fun poll() {
             if (!alive()) return
             m.requestConnectionInfo(ch) { i ->
                 if (!alive()) return@requestConnectionInfo
                 val a = i?.groupOwnerAddress
-                if (i != null && i.groupFormed && !i.isGroupOwner && a != null) exec.execute { dial(s, step, a, port) { h.post { failed() } } }
+                if (i != null && i.groupFormed && !i.isGroupOwner && a != null) { P2pLog.add("relié au petit Wi-Fi, ouverture de la prise"); exec.execute { dial(s, step, a, port) { h.post { failed() } } } }
                 else if (System.currentTimeMillis() < until) h.postDelayed({ poll() }, 400)
-                else { Log.w(tag, "connexion trop longue (fréquence $freq)"); failed() }
+                else { P2pLog.add("connexion trop longue (fréquence $freq)"); failed() }
             }
         }
         try {
@@ -475,9 +517,9 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
             if (freq > 0) b.setGroupOperatingFrequency(freq)
             m.connect(ch, b.build(), object : WifiP2pManager.ActionListener {
                 override fun onSuccess() { poll() }
-                override fun onFailure(reason: Int) { Log.w(tag, "connexion refusée ($reason)"); h.postDelayed({ failed() }, 1000) }
+                override fun onFailure(reason: Int) { P2pLog.add("connexion refusée ($reason)"); h.postDelayed({ failed() }, 1000) }
             })
-        } catch (e: Exception) { Log.w(tag, "connexion", e); h.post { failed() } }
+        } catch (e: Exception) { P2pLog.add("connexion" + " : $e"); h.post { failed() } }
     }
 
     private fun dial(s: Session, step: Int, addr: InetAddress, port: Int, failed: () -> Unit) {
@@ -485,7 +527,7 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
             if (session !== s || s.step != step) return
             val c = Socket()
             try { c.connect(InetSocketAddress(addr, port), 4000) }
-            catch (e: Exception) { Log.i(tag, "prise pas encore prête : ${e.message}"); try { c.close() } catch (_: Exception) {}; Thread.sleep(700); continue }
+            catch (e: Exception) { P2pLog.add("prise pas encore prête : ${e.message}"); try { c.close() } catch (_: Exception) {}; Thread.sleep(700); continue }
             if (!serve(c, s)) failed()
             return
         }
@@ -507,7 +549,7 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
                 if (++turns > 6) return false
                 val g = Frame.decode(read(inp) ?: return false) ?: return false
                 if (auth.isChallenge(g) && !answered) { if (g.fromHex != s.peer) return false; write(out, auth.answer(g) ?: return false); answered = true }
-                else if (auth.isAnswer(g)) { if (auth.verify(g, nonce) != s.peer) { Log.w(tag, "preuve d'identité fausse"); return false }; proven = true }
+                else if (auth.isAnswer(g)) { if (auth.verify(g, nonce) != s.peer) { P2pLog.add("preuve d'identité fausse"); return false }; proven = true }
                 else return false
             }
             synchronized(this) {
@@ -515,7 +557,7 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
                 s.sock = c; s.lastUse = System.currentTimeMillis(); s.linked = true; mine = true
             }
             c.soTimeout = 20_000 // l'autre se signale toutes les 5 s : 20 s de silence = il est parti
-            Log.i(tag, "Wi-Fi de secours ouvert avec ${s.peer}")
+            P2pLog.add("Wi-Fi de secours ouvert ✓")
             listener.onPeerSeen(s.peer, null, Modes.WIFI, 0)
             core.onLinkReady(s.peer)
             h.post { failures.remove(s.peer); nextAuto.remove(s.peer); val w = ArrayList(s.waiters); s.waiters.clear(); w.forEach { it(true, null) } }
@@ -538,7 +580,7 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
                 s.touch(d)
                 listener.onFrame(d, s.peer, Modes.WIFI, true)
             }
-        } catch (e: Exception) { Log.i(tag, "prise fermée : ${e.message}") }
+        } catch (e: Exception) { P2pLog.add("prise fermée : ${e.message}") }
         finally {
             try { c.close() } catch (_: Exception) {}
             if (mine) h.post { if (session === s) end(s, null) }
@@ -555,7 +597,7 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
     // ---------------- fin ----------------
     private fun fail(s: Session, why: String?) {
         if (session !== s) return
-        Log.w(tag, "échec avec ${s.peer} : $why")
+        P2pLog.add("échec : ${why ?: "sans détail"}")
         refuse(s, "fail")
         val n = (failures[s.peer] ?: 0) + 1
         failures[s.peer] = n
@@ -585,9 +627,9 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
             scheduleAware()
         }
         val w = ArrayList(s.waiters); s.waiters.clear()
-        w.forEach { try { it(false, why) } catch (e: Exception) { Log.w(tag, "attente", e) } }
+        w.forEach { try { it(false, why) } catch (e: Exception) { P2pLog.add("attente" + " : $e") } }
     }
-    private val resume = Runnable { if (session == null && !closing && awarePaused) { awarePaused = false; if (running) try { resumeAware() } catch (e: Exception) { Log.w(tag, "Wi-Fi Aware", e) } } }
+    private val resume = Runnable { if (session == null && !closing && awarePaused) { awarePaused = false; if (running) try { resumeAware() } catch (e: Exception) { P2pLog.add("Wi-Fi Aware" + " : $e") } } }
     /** Le Wi-Fi Aware revient quelques secondes après (un essai dans l'autre sens arrive souvent juste derrière). */
     private fun scheduleAware() { h.removeCallbacks(resume); h.postDelayed(resume, 5000) }
 
@@ -598,7 +640,7 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
         var fired = false
         fun go() { if (!fired) { fired = true; h.postDelayed({ then() }, 400) } }
         val l = object : WifiP2pManager.ActionListener { override fun onSuccess() = go(); override fun onFailure(reason: Int) = go() }
-        try { m.cancelConnect(ch, null); m.removeGroup(ch, l) } catch (e: Exception) { Log.w(tag, "fermeture", e); go() }
+        try { m.cancelConnect(ch, null); m.removeGroup(ch, l) } catch (e: Exception) { P2pLog.add("fermeture" + " : $e"); go() }
         h.postDelayed({ go() }, 3000)
     }
 
@@ -606,11 +648,13 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
 
     companion object {
         const val NAME = "p2p"
+        /** Version de cet échange : 2 = les codes partent avant l'ouverture du Wi-Fi (1.17.1). */
+        private const val VERSION = 2
         /** Raisons d'une demande : les appels et vidéos sont réservés aux contacts. */
         const val CALL = "call"; const val VIDEO = "video"; const val LIB = "lib"; const val APK = "apk"
         private const val MARK = "-Px"
         private const val IDLE_MS = 45_000L
-        private const val TOTAL_MS = 100_000L
+        private const val TOTAL_MS = 130_000L
         private const val ABC = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
         private val SSID_OK = Regex("DIRECT-[a-zA-Z0-9]{2}-Px[a-zA-Z0-9]{4}")
         private val AAD = "proximo-wlink-v1|".toByteArray()

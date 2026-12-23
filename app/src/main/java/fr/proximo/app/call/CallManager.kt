@@ -39,7 +39,7 @@ import javax.crypto.spec.SecretKeySpec
 
 data class CallState(
     val phase: Int, val peerId: String, val peerName: String, val since: Long,
-    val speaker: Boolean = true, val muted: Boolean = false,
+    val speaker: Boolean = false, val muted: Boolean = false,
     /** Voisin qui relaie l'appel (null = direct). */
     val via: String? = null, val viaName: String? = null,
     /** Pendant SEARCHING : le Wi-Fi de secours est en train de s'ouvrir avec lui. */
@@ -184,7 +184,19 @@ class CallManager(private val ctx: Context, private val core: MeshCore) {
         endCall()
     }
 
-    fun toggleSpeaker() { val s = state.value; state.value = s.copy(speaker = !s.speaker); audio.isSpeakerphoneOn = !s.speaker }
+    fun toggleSpeaker() { val s = state.value; state.value = s.copy(speaker = !s.speaker); audio.isSpeakerphoneOn = !s.speaker; applyProximity() }
+
+    /** En écouteur, l'écran s'éteint contre l'oreille (sinon la joue appuie sur « Raccrocher »). */
+    private val proximity: android.os.PowerManager.WakeLock? by lazy {
+        try {
+            val pm = ctx.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+            if (pm.isWakeLockLevelSupported(android.os.PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK)) pm.newWakeLock(android.os.PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK, "Proximo:appel").also { it.setReferenceCounted(false) } else null
+        } catch (_: Exception) { null }
+    }
+    private fun applyProximity() {
+        val s = state.value
+        try { proximity?.let { if (s.phase == CallState.ACTIVE && !s.speaker) it.acquire(4 * 3600_000L) else if (it.isHeld) it.release() } } catch (_: Exception) {}
+    }
     fun toggleMute() { val s = state.value; state.value = s.copy(muted = !s.muted) }
 
     /** Envoie une trame d'appel au destinataire, directement ou en la confiant au relais. */
@@ -312,6 +324,7 @@ class CallManager(private val ctx: Context, private val core: MeshCore) {
     private fun startAudio(s: CallState) {
         state.value = s.copy(phase = CallState.ACTIVE, since = System.currentTimeMillis())
         MeshService.instance?.setCallActive(true)
+        applyProximity()
         NotificationManagerCompat.from(ctx).cancel(NOTIF)
         lastPacketAt = System.currentTimeMillis()
         watchdog()
@@ -371,6 +384,7 @@ class CallManager(private val ctx: Context, private val core: MeshCore) {
         try { audio.mode = AudioManager.MODE_NORMAL; audio.isSpeakerphoneOn = false } catch (_: Exception) {}
         NotificationManagerCompat.from(ctx).cancel(NOTIF)
         state.value = CallState(CallState.IDLE, "", "", 0)
+        applyProximity()
         if (wasActive) MeshService.instance?.setCallActive(false)
     }
 

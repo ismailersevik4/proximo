@@ -230,6 +230,7 @@ fun ChatScreen(chat: String, onBack: (() -> Unit)?, onOpenContacts: () -> Unit, 
             if (!isAll && group == null && contact?.blocked != true) {
                 IconButton(onClick = { if (svc?.calls?.canCall(chat) == true) svc?.calls?.call(chat) else svc?.messenger?.event(
                     if (peer?.linked == true && !wifiLink) "Appel impossible" + (if (contact?.accepted != true) " : il faut d'abord être en contact" else svc?.p2p?.whyNot(chat)?.let { " : $it" } ?: "") + ". Utilise le talkie-walkie."
+                    else if (peer != null && !peer.linked && !peer.limited) "La liaison Bluetooth avec $title est en train de se rétablir : attends « Joignable » en haut, puis réessaie."
                     else "Trop loin pour un appel (pas de Wi-Fi direct, même via un voisin) : utilise le talkie-walkie") }) {
                     Icon(Icons.Filled.Call, "Appeler", tint = if (can) Px.Accent else Px.Muted)
                 }
