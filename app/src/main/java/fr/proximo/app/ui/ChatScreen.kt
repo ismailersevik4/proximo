@@ -486,7 +486,16 @@ private fun Bubble(m: Message, showName: Boolean, contactName: (String) -> Strin
             if (onBlock != null) DropdownMenuItem(text = { Text("Bloquer cet expéditeur", color = Px.Danger) }, onClick = { menu = false; onBlock() })
             DropdownMenuItem(text = { Text("Supprimer", color = Px.Danger) }, onClick = { menu = false; Thread { Db.get(ctx).deleteMessage(m.mid) }.start() })
         }
-        Column(Modifier.widthIn(max = 300.dp).background(bg, shape).combinedClickable(onClick = {}, onLongClick = { menu = true }).padding(12.dp, 8.dp)) {
+        // Position partagée ou SOS avec position : toucher n'importe où dans la bulle ouvre la carte.
+        val place: Pair<Double, Double>? = remember(m.kind, m.body) {
+            when (m.kind) {
+                Message.LOC -> m.body.split(",").let { l -> val a = l.getOrNull(0)?.toDoubleOrNull(); val b = l.getOrNull(1)?.toDoubleOrNull(); if (l.size == 2 && a != null && b != null && okPos(a, b)) a to b else null }
+                Message.SOS -> Db.jsonObj(m.body).let { o -> if (o.has("lat") && o.has("lon") && okPos(o.optDouble("lat"), o.optDouble("lon"))) o.optDouble("lat") to o.optDouble("lon") else null }
+                else -> null
+            }
+        }
+        fun openPlace() { place?.let { (a, b) -> openSafely(ctx, Intent(Intent.ACTION_VIEW, Uri.parse("geo:$a,$b?q=$a,$b")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
+        Column(Modifier.widthIn(max = 300.dp).background(bg, shape).combinedClickable(onClick = { openPlace() }, onLongClick = { menu = true }).padding(12.dp, 8.dp)) {
             if (showName && !m.mine) Text(contactName(m.from) ?: m.senderName.ifEmpty { "Inconnu" }, color = Px.Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             when (m.kind) {
                 Message.PHOTO -> m.file?.let { AsyncImage(File(it), "Photo", modifier = Modifier.fillMaxWidth().height(200.dp).background(Px.Card, RoundedCornerShape(12.dp)).combinedClickable(onLongClick = { menu = true }) {
@@ -506,18 +515,15 @@ private fun Bubble(m: Message, showName: Boolean, contactName: (String) -> Strin
                     }
                 }
                 Message.LOC -> {
-                    val parts = m.body.split(",")
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.combinedClickable(onLongClick = { menu = true }) {
-                        if (parts.size == 2) openSafely(ctx, Intent(Intent.ACTION_VIEW, Uri.parse("geo:${parts[0]},${parts[1]}?q=${parts[0]},${parts[1]}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                    }) { Icon(Icons.Filled.Place, null, tint = Px.Accent); Spacer(Modifier.width(6.dp)); Text("Position partagée\nOuvrir dans une appli de cartes", color = Color.White, fontSize = 14.sp) }
-                    val la = parts.getOrNull(0)?.toDoubleOrNull(); val lo = parts.getOrNull(1)?.toDoubleOrNull()
-                    if (!m.mine && parts.size == 2 && la != null && lo != null && okPos(la, lo)) PositionInfo(la, lo)
+                    Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Filled.Place, null, tint = if (m.mine) Color.White else Px.Accent); Spacer(Modifier.width(6.dp)); Text("Position partagée", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold) }
+                    if (!m.mine && place != null) PositionInfo(place.first, place.second)
+                    if (place != null) MapButton(m.mine, onLong = { menu = true }) { openPlace() }
                 }
                 Message.SOS -> {
                     val o = Db.jsonObj(m.body)
                     Text("🆘 SOS : " + o.optString("t", m.body), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    if (o.has("lat")) Text("Voir la position", color = Px.Accent, fontSize = 14.sp, modifier = Modifier.clickable { openSafely(ctx, Intent(Intent.ACTION_VIEW, Uri.parse("geo:${o.optDouble("lat")},${o.optDouble("lon")}?q=${o.optDouble("lat")},${o.optDouble("lon")}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) })
-                    if (!m.mine && o.has("lat") && o.has("lon") && okPos(o.optDouble("lat"), o.optDouble("lon"))) PositionInfo(o.optDouble("lat"), o.optDouble("lon"))
+                    if (!m.mine && place != null) PositionInfo(place.first, place.second)
+                    if (place != null) MapButton(m.mine, onLong = { menu = true }) { openPlace() }
                 }
                 Message.POLL -> {
                     val poll = remember(m.body) { Messenger.parsePoll(m.body) }
@@ -625,3 +631,13 @@ private fun VoiceRow(m: Message) {
 
 /** Réactions rapides proposées dans le menu d'un message. */
 private val REACTIONS = listOf("👍", "❤️", "😂", "😮", "🙏")
+
+/** Bouton bien visible sous une position partagée ou un SOS. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun MapButton(mine: Boolean, onLong: () -> Unit, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp).background(if (mine) Color.White else Px.Accent, RoundedCornerShape(12.dp)).combinedClickable(onLongClick = onLong, onClick = onClick).padding(12.dp, 10.dp),
+        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
+    ) { Text("🗺️  Voir sur la carte", color = Px.Bg, fontWeight = FontWeight.Bold, fontSize = 15.sp) }
+}

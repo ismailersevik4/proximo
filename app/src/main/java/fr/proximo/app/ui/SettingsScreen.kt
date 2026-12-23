@@ -2,6 +2,8 @@ package fr.proximo.app.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.layout.Arrangement
@@ -43,6 +45,8 @@ fun SettingsScreen(onBack: () -> Unit) {
     val tick by settings.changes.collectAsState()
     val svc by serviceState()
 
+    /** Import de la clé du super admin : caché, ouvert par un appui long sur « Version installée ». */
+    var adminImport by remember { androidx.compose.runtime.mutableStateOf(false) }
     Column(Modifier.fillMaxSize().background(Px.Bg)) {
         ScreenHeader("Réglages", onBack)
         if (tick < 0) return // lecture du compteur : l'écran se rafraîchit à chaque réglage changé
@@ -65,7 +69,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                 SwitchRow("Ce téléphone sert de relais", "Pour un téléphone laissé branché à un endroit fixe (fenêtre, magasin) : il relaie les messages des autres à portée maximale, sans sonner, sans notification et sans prendre d'appel. Désactive-le pour t'en servir normalement.", settings.relayMode) { settings.relayMode = it }
             }
             Spacer(Modifier.height(14.dp))
-            Section("Bibliothèque") { LibrarySettings(settings, svc) }
+            Section("Bibliothèque") { LibrarySettings(settings, svc, adminImport) { adminImport = it } }
             Spacer(Modifier.height(14.dp))
             Section("Wi-Fi de secours") {
                 SwitchRow("Ouvrir un Wi-Fi quand il faut", "Pour un appel, une vidéo ou un gros fichier avec un téléphone relié seulement en Bluetooth : Proximo ouvre tout seul un petit Wi-Fi entre vous deux, puis le ferme. Appels et vidéos avec tes contacts seulement. Il faut Android 10 et le Wi-Fi allumé, même sans box.", settings.fallbackWifi) { settings.fallbackWifi = it }
@@ -84,7 +88,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                 SwitchRow("Démarrer avec le téléphone", "Le réseau Proximo se lance tout seul au démarrage.", settings.autoStart) { settings.autoStart = it }
                 SwitchRow("Partager ma version aux voisins", "Un voisin qui a une version plus ancienne peut récupérer l'appli depuis mon téléphone (Wi-Fi direct ou Bluetooth).", settings.shareUpdates) { settings.shareUpdates = it }
                 Row(Modifier.fillMaxWidth().padding(16.dp, 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) { Text("Version installée", color = Color.White); Text("Appli ${BuildConfig.VERSION_NAME} · APK ${BuildConfig.VERSION_CODE}", color = Px.Muted, fontSize = 12.sp) }
+                    Column(Modifier.weight(1f).pointerInput(Unit) { detectTapGestures(onLongPress = { if (MeshService.instance?.library?.isAdmin == false) adminImport = true }) }) { Text("Version installée", color = Color.White); Text("Appli ${BuildConfig.VERSION_NAME} · APK ${BuildConfig.VERSION_CODE}", color = Px.Muted, fontSize = 12.sp) }
                     TextButton(onClick = { svc?.messenger?.event("Vérification en cours…"); svc?.updater?.checkOnline(manual = true) }) { Text("Vérifier") }
                 }
                 Row(Modifier.fillMaxWidth().padding(16.dp, 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -147,11 +151,10 @@ private fun SwitchRow(title: String, desc: String, checked: Boolean, onChange: (
 
 /** Réglages de la Bibliothèque : place maximale des fichiers reçus et clé du super admin. */
 @Composable
-private fun LibrarySettings(settings: Settings, svc: MeshService?) {
+private fun LibrarySettings(settings: Settings, svc: MeshService?, importOpen: Boolean, setImport: (Boolean) -> Unit) {
     val lib = svc?.library
     val used by libState(0L) { it.usedBytes() }
     val isAdmin by libState(false) { it.isAdmin }
-    var importOpen by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     var confirmRemove by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().padding(16.dp, 10.dp)) {
         Text("Place pour les fichiers reçus", color = Color.White)
@@ -164,20 +167,20 @@ private fun LibrarySettings(settings: Settings, svc: MeshService?) {
             }
         }
     }
-    Row(Modifier.fillMaxWidth().padding(16.dp, 10.dp), verticalAlignment = Alignment.CenterVertically) {
+    // Visible seulement chez le super admin ; les autres n'ont rien à y faire.
+    if (isAdmin) Row(Modifier.fillMaxWidth().padding(16.dp, 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text(if (isAdmin) "Super admin : clé installée ✓" else "Clé du super admin", color = if (isAdmin) Px.Ok else Color.White)
-            Text(if (isAdmin) "Ce téléphone peut nommer des modérateurs, masquer des fichiers et bloquer des auteurs pour tout le réseau. Garde ta clé en lieu sûr." else "Réservé au super admin : importe ta clé « PXADMIN1:… » pour modérer depuis ce téléphone.", color = Px.Muted, fontSize = 12.sp)
+            Text("Super admin : clé installée ✓", color = Px.Ok)
+            Text("Ce téléphone peut nommer des modérateurs, masquer des fichiers et bloquer des auteurs pour tout le réseau (Bibliothèque ou Quartier → Modération). Garde ta clé en lieu sûr.", color = Px.Muted, fontSize = 12.sp)
         }
-        if (isAdmin) TextButton(onClick = { confirmRemove = true }) { Text("Retirer", color = Px.Danger) }
-        else TextButton(onClick = { importOpen = true }, enabled = lib != null) { Text("Importer") }
+        TextButton(onClick = { confirmRemove = true }) { Text("Retirer", color = Px.Danger) }
     }
     if (importOpen) {
         var text by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
         var bad by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
         val scan = androidx.activity.compose.rememberLauncherForActivityResult(com.journeyapps.barcodescanner.ScanContract()) { r -> r.contents?.let { text = it.trim(); bad = false } }
         androidx.compose.material3.AlertDialog(
-            onDismissRequest = { importOpen = false }, containerColor = Px.Card,
+            onDismissRequest = { setImport(false) }, containerColor = Px.Card,
             title = { Text("Clé du super admin", color = Color.White) },
             text = {
                 Column {
@@ -187,8 +190,8 @@ private fun LibrarySettings(settings: Settings, svc: MeshService?) {
                     TextButton(onClick = { scan.launch(com.journeyapps.barcodescanner.ScanOptions().setDesiredBarcodeFormats(com.journeyapps.barcodescanner.ScanOptions.QR_CODE).setPrompt("Vise le QR code de la clé").setBeepEnabled(false).setOrientationLocked(true)) }) { Text("Scanner le QR code") }
                 }
             },
-            confirmButton = { TextButton(onClick = { if (lib?.importAdminKey(text) == true) { importOpen = false; svc.messenger.event("Clé installée : tu es super admin sur ce téléphone") } else bad = true }) { Text("Installer") } },
-            dismissButton = { TextButton(onClick = { importOpen = false }) { Text("Annuler", color = Px.Muted) } },
+            confirmButton = { TextButton(onClick = { if (lib?.importAdminKey(text) == true) { setImport(false); svc.messenger.event("Clé installée : tu es super admin sur ce téléphone") } else bad = true }) { Text("Installer") } },
+            dismissButton = { TextButton(onClick = { setImport(false) }) { Text("Annuler", color = Px.Muted) } },
         )
     }
     if (confirmRemove) androidx.compose.material3.AlertDialog(
