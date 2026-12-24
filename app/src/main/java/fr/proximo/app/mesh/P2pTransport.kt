@@ -93,7 +93,18 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
         var onOpen: (() -> Unit)? = null
         @Volatile var freq = 0
         var server: ServerSocket? = null
-        val queue = LinkedBlockingDeque<ByteArray>()
+        /** Deux files : les appels, messages et demandes passent toujours devant les morceaux de fichiers. */
+        private val quick = LinkedBlockingDeque<ByteArray>()
+        private val bulk = LinkedBlockingDeque<ByteArray>()
+        private val ready = java.util.concurrent.Semaphore(0)
+        fun put(d: ByteArray) {
+            val type = if (d.size > 3) d[3].toInt() and 0xff else 0
+            when { type == Frame.SOS -> quick.offerFirst(d); type == Frame.LIB && d.size > 20_000 -> bulk.offer(d); else -> quick.offer(d) }
+            ready.release()
+        }
+        /** Prochaine trame à écrire, ou null si rien n'arrive dans la seconde. */
+        fun take(): ByteArray? = if (ready.tryAcquire(1, TimeUnit.SECONDS)) quick.poll() ?: bulk.poll() else null
+        fun waiting(all: Boolean): Int = quick.sumOf { it.size } + if (all) bulk.sumOf { it.size } else 0
         @Volatile var sock: Socket? = null
         @Volatile var linked = false
         @Volatile var lastUse = System.currentTimeMillis()
@@ -172,12 +183,14 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
     override fun setMode(mode: Int) {}
     override fun hasFastLink(peerId: String): Boolean = session?.let { it.linked && it.peer == peerId } == true
     override fun connectedPeers(): Set<String> = session?.let { if (it.linked) setOf(it.peer) else null } ?: emptySet()
-    override fun backlog(peerId: String): Int = session?.let { if (it.linked && it.peer == peerId) it.queue.sumOf { d -> d.size } else 0 } ?: 0
+    override fun backlog(peerId: String): Int = session?.let { if (it.linked && it.peer == peerId) it.waiting(false) else 0 } ?: 0
+    override fun bulkBacklog(peerId: String): Int = session?.let { if (it.linked && it.peer == peerId) it.waiting(true) else 0 } ?: 0
+    override val bulkBudget: Int get() = 14_000_000
     override fun send(peerId: String, data: ByteArray): Boolean {
         val s = session ?: return false
         if (!s.linked || s.peer != peerId) return false
         s.touch(data)
-        if (data.size > 3 && (data[3].toInt() and 0xff) == Frame.SOS) s.queue.offerFirst(data) else s.queue.offer(data)
+        s.put(data)
         return true
     }
 
@@ -566,7 +579,7 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
                 var last = System.currentTimeMillis()
                 try {
                     while (s.sock === c && !c.isClosed) {
-                        val d = s.queue.poll(1, TimeUnit.SECONDS)
+                        val d = s.take()
                         if (d == null && System.currentTimeMillis() - last < 5000) continue
                         write(out, d ?: ping); last = System.currentTimeMillis()
                         if (d != null) s.touch(d) // vraiment parti : un gros envoi lent compte comme utilisé jusqu'au bout

@@ -33,6 +33,10 @@ interface Transport {
     fun hasUpdateLink(peerId: String): Boolean = hasFastLink(peerId)
     /** Octets déjà confiés à ce transport pour ce voisin et pas encore partis (0 = tout est parti). */
     fun backlog(peerId: String): Int = 0
+    /** Comme [backlog], morceaux de fichiers compris (pour un transport qui les range à part). */
+    fun bulkBacklog(peerId: String): Int = backlog(peerId)
+    /** Octets de fichiers qu'on peut confier d'avance à ce transport. */
+    val bulkBudget: Int get() = 2_000_000
 }
 
 object Modes {

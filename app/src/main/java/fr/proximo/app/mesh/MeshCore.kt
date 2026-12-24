@@ -307,6 +307,10 @@ class MeshCore(private val ctx: Context, private val transports: List<Transport>
     private fun backlog(peerId: String): Int = transports.sumOf { it.backlog(peerId) }
     /** Octets confiés aux transports pour ce voisin et pas encore partis (la Bibliothèque freine ses envois avec). */
     fun backlogOf(peerId: String): Int = backlog(peerId)
+    /** Idem, morceaux de fichiers compris. */
+    fun bulkBacklogOf(peerId: String): Int = transports.sumOf { it.bulkBacklog(peerId) }
+    /** Avance permise pour les fichiers avec ce voisin : plus grande par le Wi-Fi de secours. */
+    fun bulkBudgetOf(peerId: String): Int = transports.filter { it.fast && it.hasFastLink(peerId) }.maxOfOrNull { it.bulkBudget } ?: 2_000_000
 
     private fun expirePeers() {
         val now = System.currentTimeMillis()

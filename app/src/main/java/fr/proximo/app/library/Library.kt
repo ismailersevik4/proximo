@@ -335,6 +335,10 @@ class Library(private val ctx: Context, private val core: MeshCore) {
         var bytesWindow = 0L
         var windowStart = System.currentTimeMillis()
         var rate = 0L
+        /** Pour la vitesse moyenne annoncée à la fin : octets reçus, temps vraiment passé à recevoir. */
+        var got = 0L
+        var gotMs = 0L
+        var lastGot = 0L
         fun has(i: Int) = (bits[i / 8].toInt() and (1 shl (i % 8))) != 0
     }
     private val active = ConcurrentHashMap<String, Dl>()
@@ -486,23 +490,35 @@ class Library(private val ctx: Context, private val core: MeshCore) {
             }
             sources = sources.sortedByDescending { core.hasWifiLink(it) }
             for (s in sources) {
-                if ((busyUntil[s] ?: 0L) > now) continue
-                val window = if (core.hasWifiLink(s)) 6 else 1
-                val complete = avail[s]?.complete?.contains(cid) == true
-                val peerBits = if (complete) null else peerBitmaps["$s|$cid"]
-                if (!complete && peerBits == null) continue
-                while ((peerInflight[s] ?: 0) < window) {
-                    val i = nextPiece(d) { idx -> complete || (peerBits != null && idx / 8 < peerBits.size && (peerBits[idx / 8].toInt() and (1 shl (idx % 8))) != 0) } ?: break
-                    d.inflight[i] = s to now
-                    peerInflight.merge(s, 1, Int::plus)
-                    send(s, JSONObject().put("c", "get").put("id", cid).put("i", i))
-                }
+                requestPieces(cid, d, s, now)
             }
             if (now - d.windowStart > 2000) { d.rate = d.bytesWindow * 1000 / (now - d.windowStart); d.bytesWindow = 0; d.windowStart = now }
             if (now - d.lastSave > 3000) { d.lastSave = now; db.saveBits(cid, d.bits) }
             prog[cid] = LibProgress(d.have, d.item.pieces, d.rate, sources.size, note)
         }
         progress.value = prog
+    }
+
+    /** Combien de morceaux on demande d'avance à ce voisin : un en Bluetooth ; en Wi-Fi, environ deux secondes de réception (12 Mo au plus). */
+    private fun windowFor(d: Dl, s: String): Int = when {
+        !core.hasWifiLink(s) -> 1
+        core.bulkBudgetOf(s) <= 2_000_000 -> 6
+        else -> maxOf(6, ((d.rate * 2).coerceIn(4_000_000L, 12_000_000L) / d.item.pieceSize).toInt())
+    }
+
+    /** Demande à ce voisin autant de morceaux que sa fenêtre le permet. À appeler sous le verrou de [d]. */
+    private fun requestPieces(cid: String, d: Dl, s: String, now: Long) {
+        if ((busyUntil[s] ?: 0L) > now) return
+        val complete = avail[s]?.complete?.contains(cid) == true
+        val peerBits = if (complete) null else peerBitmaps["$s|$cid"]
+        if (!complete && peerBits == null) return
+        val window = windowFor(d, s)
+        while ((peerInflight[s] ?: 0) < window) {
+            val i = nextPiece(d) { idx -> complete || (peerBits != null && idx / 8 < peerBits.size && (peerBits[idx / 8].toInt() and (1 shl (idx % 8))) != 0) } ?: break
+            d.inflight[i] = s to now
+            peerInflight.merge(s, 1, Int::plus)
+            send(s, JSONObject().put("c", "get").put("id", cid).put("i", i))
+        }
     }
 
     /** Prochain morceau à demander : ceux que le lecteur attend d'abord, puis dans l'ordre. */
@@ -516,11 +532,12 @@ class Library(private val ctx: Context, private val core: MeshCore) {
     private fun onPiece(cid: String, i: Int, data: ByteArray, from: String) {
         val d = active[cid] ?: return
         var finished = false
+        val sum = Crypto.sha256(data) // hors du verrou : deux morceaux peuvent être vérifiés en même temps
         synchronized(d) {
             val hl = d.hl ?: return
             if (i < 0 || i >= d.item.pieces || d.has(i)) { d.inflight.remove(i)?.let { dec(it.first) }; return }
             val expected = if (i == d.item.pieces - 1) (d.item.size - i.toLong() * d.item.pieceSize).toInt() else d.item.pieceSize
-            val hashOk = Crypto.sha256(data).contentEquals(hl.copyOfRange(i * 32, i * 32 + 32))
+            val hashOk = sum.contentEquals(hl.copyOfRange(i * 32, i * 32 + 32))
             val ok = data.size == expected && hashOk
             d.inflight.remove(i)?.let { dec(it.first) }
             // Bonne empreinte mais pas la taille annoncée : c'est la fiche qui ment, pas le voisin.
@@ -530,9 +547,22 @@ class Library(private val ctx: Context, private val core: MeshCore) {
             d.bits[i / 8] = (d.bits[i / 8].toInt() or (1 shl (i % 8))).toByte()
             d.have++; d.bytesWindow += data.size
             if (d.have == 1) announceHaveSoon() // je deviens une source partielle pour les autres
+            val now = System.currentTimeMillis()
+            if (now - d.lastGot < 3000) d.gotMs += now - d.lastGot
+            d.lastGot = now; d.got += data.size
             if (d.have >= d.item.pieces) finished = true
+            // En Wi-Fi, le morceau suivant est demandé tout de suite, sans attendre le prochain tour (0,4 s).
+            else if (core.hasWifiLink(from) && !mod().isHidden(cid)) requestPieces(cid, d, from, now)
         }
         if (finished) finish(cid, d)
+    }
+
+    /** « (8,2 Mo/s en moyenne) » pour un fichier assez gros, sinon rien ; noté aussi dans le journal du Wi-Fi de secours. */
+    private fun speed(d: Dl): String {
+        if (d.got < 5_000_000 || d.gotMs < 500) return ""
+        val v = String.format(java.util.Locale.FRANCE, "%.1f", d.got / 1000.0 / d.gotMs)
+        fr.proximo.app.mesh.P2pLog.add("fichier reçu : ${d.got / 1_000_000} Mo à $v Mo/s en moyenne")
+        return " ($v Mo/s en moyenne)"
     }
 
     private fun finish(cid: String, d: Dl) {
@@ -545,7 +575,7 @@ class Library(private val ctx: Context, private val core: MeshCore) {
         db.saveLocal(l.copy(path = final.absolutePath, complete = true, bits = ByteArray(0)))
         progress.value = progress.value - cid
         announceHaveSoon()
-        fr.proximo.app.mesh.MeshService.instance?.messenger?.event("Bibliothèque : « ${d.item.title} » est sur ton téléphone")
+        fr.proximo.app.mesh.MeshService.instance?.messenger?.event("Bibliothèque : « ${d.item.title} » est sur ton téléphone" + speed(d))
     }
 
     // ---------- lecture pendant la réception ----------
@@ -952,8 +982,8 @@ class Library(private val ctx: Context, private val core: MeshCore) {
         val item = itemFor(cid)
         if (l == null || item == null || i < 0 || i >= item.pieces || !canServe(cid, peerId)) { send(peerId, JSONObject().put("c", "no").put("id", cid).put("i", i).put("why", "gone")); return }
         if (!hasPiece(cid, i)) { send(peerId, JSONObject().put("c", "no").put("id", cid).put("i", i)); return }
-        // Frein : pas plus de 2 Mo d'avance dans la file d'un voisin (Bluetooth lent).
-        if (core.backlogOf(peerId) > 2_000_000) { send(peerId, JSONObject().put("c", "no").put("id", cid).put("i", i).put("why", "busy")); return }
+        // Frein : pas plus de 2 Mo d'avance dans la file d'un voisin (Bluetooth lent), 14 Mo par le Wi-Fi de secours.
+        if (core.bulkBacklogOf(peerId) > core.bulkBudgetOf(peerId)) { send(peerId, JSONObject().put("c", "no").put("id", cid).put("i", i).put("why", "busy")); return }
         val data = readPiece(l, item, i) ?: run { send(peerId, JSONObject().put("c", "no").put("id", cid).put("i", i).put("why", "gone")); return }
         if (core.hasWifiLink(peerId) || !item.bleOk) { send(peerId, JSONObject().put("c", "pc").put("id", cid).put("i", i), data, if (item.bleOk) 0 else Frame.FLAG_WIFI_ONLY); return }
         // Bluetooth seul : le morceau part en tranches de 24 Ko, une à la fois, pour que les messages passent entre deux
