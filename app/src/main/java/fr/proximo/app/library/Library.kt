@@ -379,6 +379,7 @@ class Library(private val ctx: Context, private val core: MeshCore) {
         if (mod().isHidden(cid)) return "Ce fichier a été masqué par la modération"
         val l = db.local(cid)
         if (l?.complete == true) return "Déjà sur ton téléphone"
+        if (l != null || !settings.serverMode) MeshService.instance?.p2p?.retryNow() // demandé à la main : pas d'attente après un échec
         if (l != null) { db.saveLocal(l.copy(paused = false)); resume(l, item); return null }
         if (usedBytes() + item.size > quotaBytes()) return "Place de la Bibliothèque pleine (${settings.libraryQuotaGb} Go) : supprime des fichiers reçus ou augmente la place dans les réglages"
         if (dir.usableSpace < item.size + 300_000_000L) return "Pas assez de place sur le téléphone"
@@ -470,7 +471,7 @@ class Library(private val ctx: Context, private val core: MeshCore) {
                         all.filter { w.canOpen(it) }.let { l -> l.firstOrNull { avail[it]?.complete?.contains(cid) == true } ?: l.firstOrNull() }
                             ?.let { w.open(it, fr.proximo.app.mesh.P2pTransport.LIB, auto = true) }
                     }
-                    if (note != null && opening == null && !d.item.bleOk) w.whyNot(all.first())?.let { note = "Trop gros pour le Bluetooth, il faut le Wi-Fi : $it" }
+                    if (note != null && opening == null && !d.item.bleOk) (w.whyNot(all.first())?.let { "Trop gros pour le Bluetooth, il faut le Wi-Fi : $it" } ?: all.firstNotNullOfOrNull { w.retryNote(it) })?.let { note = it }
                 }
             }
             // Liste des empreintes des morceaux : demandée une fois au premier voisin qui a le fichier.

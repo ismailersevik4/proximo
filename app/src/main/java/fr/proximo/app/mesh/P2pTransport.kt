@@ -116,7 +116,16 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
     private var closing = false
     private var awarePaused = false
     private val seenMsgs = LinkedHashSet<String>()
-    /** Demandes automatiques : après un échec, on attend 1, 3 puis 10 minutes avant de réessayer avec ce voisin. */
+    /** Raison du dernier échec avec chaque voisin, pour l'écran. */
+    private val lastWhy = ConcurrentHashMap<String, String>()
+    /** « Le Wi-Fi ne s'est pas ouvert (…) · nouvel essai dans 40 s », ou null si aucun échec récent avec ce voisin. */
+    fun retryNote(peerId: String): String? {
+        val left = ((nextAuto[peerId] ?: return null) - System.currentTimeMillis()) / 1000
+        return if (left <= 0) null else "Le Wi-Fi ne s'est pas ouvert (${lastWhy[peerId] ?: "sans détail"}) · nouvel essai dans $left s"
+    }
+    /** L'utilisateur relance lui-même : on réessaie tout de suite. */
+    fun retryNow() { nextAuto.clear(); failures.clear() }
+    /** Demandes automatiques : après un échec, on attend 30 s, 1 puis 3 minutes avant de réessayer avec ce voisin. */
     private val failures = ConcurrentHashMap<String, Int>()
     private val nextAuto = ConcurrentHashMap<String, Long>()
     @Volatile private var running = false
@@ -376,7 +385,9 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
         val j = JSONObject().put("c", "join").put("sid", s.sid).put("why", s.why).put("n", s.ssid).put("p", s.pass).put("port", s.server?.localPort ?: 0)
         fun again(n: Int) {
             if (session !== s || s.step != step || s.going) return
-            if (n > 6) { fail(s, "l'autre téléphone ne répond pas (liaison Bluetooth instable), réessaie"); return }
+            if (n > 12) { fail(s, "l'autre téléphone ne répond pas en Bluetooth"); return }
+            // Trois envois sans réponse : la liaison Bluetooth est sans doute morte sans le savoir, on la refait (une fois) et on continue.
+            if (n == 4) { P2pLog.add("aucune réponse : je refais la liaison Bluetooth"); core.reconnectBle(s.peer) }
             val sent = tell(s.peer, j)
             P2pLog.add("envoi des codes, essai $n" + if (sent) "" else " : Bluetooth pas relié")
             h.postDelayed({ again(n + 1) }, 2500)
@@ -614,7 +625,8 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
         refuse(s, "fail")
         val n = (failures[s.peer] ?: 0) + 1
         failures[s.peer] = n
-        nextAuto[s.peer] = System.currentTimeMillis() + when (n) { 1 -> 60_000L; 2 -> 180_000L; else -> 600_000L }
+        nextAuto[s.peer] = System.currentTimeMillis() + when (n) { 1 -> 30_000L; 2 -> 60_000L; else -> 180_000L }
+        lastWhy[s.peer] = why ?: reason("fail")
         end(s, why)
     }
 

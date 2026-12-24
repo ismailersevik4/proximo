@@ -81,6 +81,10 @@ class BleTransport(private val ctx: Context, private val myId: String, private v
         fun enqueueFirst(chunks: List<ByteArray>) { for (c in chunks.asReversed()) { queue.addFirst(c); queued.addAndGet(c.size) } }
         fun clearQueue() { queue.clear(); queued.set(0) }
         @Volatile var writing = false
+        /** Heure du dernier morceau confié à Android, tant qu'il n'a pas confirmé son départ. */
+        @Volatile var writingAt = 0L
+        /** Dernière réponse à un de mes battements de cœur : la preuve que ce que j'envoie arrive. */
+        @Volatile var lastPong = System.currentTimeMillis()
         var retries = 0
         var lastSeen = System.currentTimeMillis()
         var lastRx = System.currentTimeMillis()   // dernière trame reçue (battement de cœur)
@@ -111,6 +115,7 @@ class BleTransport(private val ctx: Context, private val myId: String, private v
             // (Si le téléphone ne peut pas s'annoncer, startAdvertising l'a déjà dit : on ne l'écrase pas.)
             if (adapter?.bluetoothLeAdvertiser != null || locationOff) listener.onStatus(name, true, if (locationOff) LOCATION_HINT else "Bluetooth actif")
             handler.postDelayed(housekeeping, 15_000)
+            handler.postDelayed(watchdog, 5_000)
         } catch (e: Exception) {
             Log.e(tag, "start", e); listener.onStatus(name, false, "Bluetooth : ${e.message}")
         }
@@ -127,9 +132,12 @@ class BleTransport(private val ctx: Context, private val myId: String, private v
         } catch (e: Exception) { false }
     }
 
+    /** Nombre d'arrêts : une relance prévue est abandonnée si un autre arrêt est passé après. */
+    private var stops = 0
     override fun stop() {
-        running = false
+        running = false; stops++
         handler.removeCallbacks(housekeeping)
+        handler.removeCallbacks(watchdog)
         try { scanner?.stopScan(scanCb) } catch (_: Exception) {}
         try { advertiser?.stopAdvertising(advCb) } catch (_: Exception) {}
         links.values.forEach { l -> try { l.gatt?.disconnect(); l.gatt?.close() } catch (_: Exception) {} }
@@ -159,7 +167,8 @@ class BleTransport(private val ctx: Context, private val myId: String, private v
     override fun send(peerId: String, data: ByteArray): Boolean {
         // Liaison prouvée d'abord. Sans preuve (ancienne version), seules les trames de mise à jour partent.
         val isApk = data.size > 3 && (data[3].toInt() and 0xff) == Frame.APK
-        val link = links.values.firstOrNull { it.peerId == peerId && it.ready && it.usable }
+        // (S'il y en a plusieurs, celle qui a donné signe de vie en dernier : une ancienne peut être morte sans qu'on le sache encore.)
+        val link = links.values.filter { it.peerId == peerId && it.ready && it.usable }.maxByOrNull { it.lastRx }
             ?: (if (isApk) links.values.firstOrNull { it.peerId == peerId && it.ready } else null) ?: return false
         val chunks = Fragmenter.split(data, link.chunk)
         // Un SOS ne fait pas la queue derrière des photos : il part en premier.
@@ -358,6 +367,17 @@ class BleTransport(private val ctx: Context, private val myId: String, private v
         }
         override fun onDescriptorWriteRequest(device: BluetoothDevice, requestId: Int, descriptor: BluetoothGattDescriptor, preparedWrite: Boolean, responseNeeded: Boolean, offset: Int, value: ByteArray?) {
             if (responseNeeded) server?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, null)
+            val old = links[device.address]
+            // Le voisin se réabonne alors que cette liaison était déjà prête : c'est une NOUVELLE connexion, et l'ancienne est restée
+            // dans la liste sans qu'Android signale sa fin. On repart de zéro (sinon l'envoi peut rester bloqué pour toujours).
+            if (old != null && old.ready && old.gatt == null) {
+                P2pLog.add("Bluetooth : ancienne liaison remplacée")
+                val fresh = Link(device.address).also { it.serverDevice = device; it.mtu = old.mtu; it.rssi = old.rssi; it.peerId = idByAddress[device.address] ?: old.peerId }
+                links[device.address] = fresh
+                val pending = old.queue.isNotEmpty() || old.writing
+                old.clearQueue()
+                if (pending) old.peerId?.let { MeshService.instance?.core?.onDeliveryFailed(it) }
+            }
             val link = links.getOrPut(device.address) { Link(device.address).also { it.serverDevice = device } }
             link.serverDevice = device
             if (!link.ready) { link.ready = true; sendHello(link); startAuth(link); link.peerId?.let { listener.onPeerSeen(it, null, name, link.rssi) } }
@@ -377,7 +397,7 @@ class BleTransport(private val ctx: Context, private val myId: String, private v
             // avant la fin de cette fonction, et il ne doit jamais retrouver le même morceau en tête (envoi en double, puis morceau suivant perdu).
             chunk = link.queue.poll() ?: return
             link.queued.addAndGet(-chunk.size)
-            link.writing = true
+            link.writingAt = System.currentTimeMillis(); link.writing = true
         }
         var ok = false
         try {
@@ -412,8 +432,8 @@ class BleTransport(private val ctx: Context, private val myId: String, private v
         val full = link.assembler.feed(chunk) ?: return
         val f = Frame.decode(full) ?: return
         if (f.type == Frame.PING) {
-            // 0 = ping -> on répond ; 1 = pong -> rien à faire (lastRx suffit)
-            if (f.payload.isNotEmpty() && f.payload[0] == 0.toByte()) sendPing(link, pong = true)
+            // 0 = ping -> on répond ; 1 = pong -> mes envois arrivent bien chez lui
+            if (f.payload.isNotEmpty() && f.payload[0] == 0.toByte()) sendPing(link, pong = true) else link.lastPong = now
             return
         }
         if (f.type == Frame.HELLO) {
@@ -459,6 +479,37 @@ class BleTransport(private val ctx: Context, private val myId: String, private v
         listener.onFrame(full, pid, name, link.authed)
     }
 
+    /** Refait la liaison avec ce voisin (ce que j'envoie reste sans réponse). */
+    fun reconnect(peerId: String) { handler.post { links.values.filter { it.peerId == peerId }.forEach { dropLink(it) } } }
+
+    private var lastStuck = 0L
+    private var lastRestart = 0L
+    /**
+     * Android confirme chaque morceau envoyé ; si cette confirmation se perd, la file du voisin restait bloquée pour toujours alors que
+     * la liaison semblait bonne (il fallait couper et rallumer le Bluetooth à la main). Au bout de 10 s, on refait la liaison ;
+     * si ça recommence dans les 2 minutes, on relance tout le Bluetooth de Proximo.
+     */
+    private val watchdog = object : Runnable {
+        override fun run() {
+            if (!running) return
+            val now = System.currentTimeMillis()
+            val stuck = links.values.filter { it.writing && now - it.writingAt > 10_000 }
+            if (stuck.isNotEmpty()) {
+                val again = now - lastStuck < 120_000 && now - lastRestart > 180_000
+                lastStuck = now
+                stuck.forEach { dropLink(it) }
+                if (again) {
+                    lastRestart = now
+                    P2pLog.add("Bluetooth : envoi encore bloqué, relance complète")
+                    stop(); val mine = stops; handler.postDelayed({ if (stops == mine) start() }, 1500) // sauf si le réseau a été arrêté entre-temps
+                    return
+                }
+                P2pLog.add("Bluetooth : envoi bloqué, liaison refaite")
+            }
+            handler.postDelayed(this, 5_000)
+        }
+    }
+
     private val txLock = Any()
     private var ticks = 0
     private val housekeeping = object : Runnable {
@@ -468,6 +519,8 @@ class BleTransport(private val ctx: Context, private val myId: String, private v
             for (l in links.values.toList()) {
                 // Liaison ouverte mais muette depuis 45 s malgré les pings : le voisin dort ou est parti.
                 if (l.ready && now - l.lastRx > 45_000) { Log.i(tag, "liaison muette avec ${l.peerId} : coupée"); dropLink(l); continue }
+                // Il me parle, mais ne répond plus à mes battements de cœur depuis 2 min : mes envois se perdent, on refait la liaison.
+                if (l.ready && l.usable && now - l.lastPong > 120_000) { P2pLog.add("Bluetooth : mes envois n'arrivent plus, liaison refaite"); dropLink(l); continue }
                 if (l.ready && now - l.lastPing > 15_000) { l.lastPing = now; sendPing(l, pong = false) }
                 // Preuve d'identité toujours pas reçue (question perdue ?) : on la repose.
                 // (La même trame à chaque fois ; toutes les 15 s trois fois, puis une fois par minute pour une ancienne version qui ne répondra pas.)

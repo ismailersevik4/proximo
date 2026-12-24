@@ -5,8 +5,8 @@ plugins {
 }
 
 // Version de l'appli : à augmenter à chaque nouvelle APK (versionCode +1).
-val appVersionCode = 45
-val appVersionName = "1.17.4"
+val appVersionCode = 46
+val appVersionName = "1.17.5"
 
 android {
     namespace = "fr.proximo.app"
