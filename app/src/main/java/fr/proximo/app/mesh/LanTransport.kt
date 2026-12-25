@@ -82,7 +82,7 @@ class LanTransport(private val ctx: Context, private val myId: String, private v
         val r = try {
             val udp = DatagramSocket(null as java.net.SocketAddress?).apply { reuseAddress = true; broadcast = true; bind(InetSocketAddress(this@LanTransport.port)) }
             try { Run(Executors.newCachedThreadPool(), udp, ServerSocket(0)) } catch (e: Exception) { udp.close(); throw e }
-        } catch (e: Exception) { Log.w(tag, "démarrage", e); listener.onStatus(name, false, "Wi-Fi de la box indisponible"); return }
+        } catch (e: Exception) { Log.w(tag, "démarrage", e); listener.onStatus(name, false, "Wi-Fi commun indisponible"); return }
         run = r
         eagerUntil = System.currentTimeMillis() + 60_000
         watchNetworks()
@@ -103,7 +103,7 @@ class LanTransport(private val ctx: Context, private val myId: String, private v
         r.exec.shutdownNow()
         nets.clear(); dialing.clear(); failures.clear(); repliedAt.clear()
         hold(false)
-        listener.onStatus(name, false, "Wi-Fi de la box arrêté")
+        listener.onStatus(name, false, "Wi-Fi commun arrêté")
     }
 
     override fun setMode(mode: Int) { this.mode = mode; if (run != null) status() }
@@ -129,7 +129,7 @@ class LanTransport(private val ctx: Context, private val myId: String, private v
     private fun status() {
         val on = nets.isNotEmpty()
         hold(on && mode != Modes.BATTERIE)
-        listener.onStatus(name, on, if (on) "Wi-Fi de la box actif" else "Pas connecté à une box")
+        listener.onStatus(name, on, if (on) "Wi-Fi commun actif" else "Pas de Wi-Fi commun")
     }
     /** Sans ce verrou, beaucoup de téléphones jettent les annonces reçues. (En « Priorité batterie », on compte sur les réponses directes.) */
     @Synchronized private fun hold(on: Boolean) {

@@ -210,6 +210,16 @@ class MeshCore(private val ctx: Context, private val transports: List<Transport>
 
     /** Une de mes vidéos attend une prise Wi-Fi avec ce voisin, qui est à portée : le Wi-Fi de secours peut s'ouvrir. */
     var onNeedFast: ((String) -> Unit)? = null
+    /** Wi-Fi d'abord : demande un Wi-Fi vers ce voisin parce qu'il y a du lourd à lui donner. Vrai s'il est en train de s'ouvrir. */
+    var wantFast: ((String) -> Boolean)? = null
+    /** À appeler avant d'envoyer [bytes] octets à ce voisin : ouvre le Wi-Fi si ça en vaut la peine. Vrai s'il est en train de s'ouvrir. */
+    fun heavyFor(peerId: String, bytes: Long): Boolean = bytes >= HEAVY && !hasWifiLink(peerId) && wantFast?.invoke(peerId) == true
+    private val flushSoon = java.util.concurrent.atomic.AtomicBoolean(false)
+    /** Il reste à envoyer dès que la liaison aura de la place (avant, on attendait le passage suivant, jusqu'à 30 s). */
+    private fun flushAgain() { if (flushSoon.compareAndSet(false, true)) scope.launch { delay(700); flushSoon.set(false); flush() } }
+    /** Octets déjà confiés au réseau que prendra une grosse trame pour ce voisin (le Wi-Fi s'il est ouvert). */
+    private fun heavyBacklog(peerId: String): Int = transports.firstOrNull { it.fast && it.hasFastLink(peerId) }?.backlog(peerId) ?: backlog(peerId)
+
     /** Prévenu quand un voisin est relié sans preuve d'identité (ancienne version) : on lui propose la mise à jour. */
     var onLimited: ((String) -> Unit)? = null
 
@@ -444,6 +454,10 @@ class MeshCore(private val ctx: Context, private val transports: List<Transport>
         // Voisins qui viennent de refuser une grosse trame (pas de prise Wi-Fi ouverte) : inutile de relire les suivantes pour eux.
         val refusedBig = HashSet<String>()
         if (wifiOnly.size > 2000) wifiOnly.clear()
+        // Du lourd pour un voisin relié seulement en Bluetooth : le Wi-Fi s'ouvre. En attendant, le Bluetooth continue, mais avec
+        // très peu d'avance, pour que tout le reste parte par le Wi-Fi dès qu'il est là.
+        val opening = connected.filterTo(HashSet()) { p -> (invWait[p] ?: 0L) <= now && !hasWifiLink(p) && heavyFor(p, entries.sumOf { if (it.size > 4096 && p !in it.sentTo) it.size else 0L }) }
+        var more = false
         for (o in entries) try {
             // Ce que je relaie pour d'autres : 14 jours (petits messages), 8 jours (photos, vidéos, vocaux longs, petits fichiers) ; le mien 30 jours (purge).
             // (Ces délais s'appliquent aussi quand personne n'est à portée.)
@@ -465,9 +479,12 @@ class MeshCore(private val ctx: Context, private val transports: List<Transport>
             var data: ByteArray? = null
             for (p in connected) {
                 if (p in o.sentTo) continue
-                // Frein : on ne confie pas plus de ~500 Ko d'avance à un voisin (sinon toute la file part en mémoire
-                // face à une liaison Bluetooth lente). Les petits messages passent toujours.
-                if (o.size > 4096 && backlog(p) > MAX_BACKLOG) continue
+                // Frein : on ne confie pas plus de ~500 Ko d'avance à un voisin en Bluetooth, 4 Mo en Wi-Fi (sinon toute la file
+                // part en mémoire). Les petits messages passent toujours.
+                if (o.size > 4096) {
+                    val room = when { hasWifiLink(p) -> FAST_BACKLOG; p in opening -> OPENING_BACKLOG; else -> MAX_BACKLOG }
+                    if (heavyBacklog(p) > room || (p in opening && o.size > 150_000)) { more = true; continue }
+                }
                 // Inventaire demandé à ce voisin : les gros messages attendent sa réponse (4 s au plus) ; les petits et les SOS partent.
                 if (o.size > 300 && o.type != Frame.SOS && o.type != Frame.CONTACT_REQ && o.type != Frame.CONTACT_ACCEPT && (invWait[p] ?: 0L) > now) continue
                 if (o.size > 600 && p in refusedBig) continue
@@ -487,6 +504,7 @@ class MeshCore(private val ctx: Context, private val transports: List<Transport>
             // qu'elle est vraiment partie (pas seulement mise en file : si la liaison tombait avant, elle était perdue).
             if (isDirect && o.dest in o.sentTo && !o.mine && inFlight[o.dest]?.containsKey(o.fid) != true) db.removeOutbox(o.fid)
         } catch (e: Exception) { Log.e(tag, "envoi ${o.fid}", e) }
+        if (more) flushAgain()
         if (lastDirectSend.size > 2000) lastDirectSend.entries.removeAll { now - it.value > 3600_000 }
         if (directTries.size > 2000) directTries.clear()
         pendingCount.value = db.outboxCount()
@@ -496,6 +514,10 @@ class MeshCore(private val ctx: Context, private val transports: List<Transport>
     fun myId() = me.id
     companion object {
         const val MAX_BACKLOG = 512_000
+        private const val FAST_BACKLOG = 4_000_000
+        private const val OPENING_BACKLOG = 30_000
+        /** À partir de là, ouvrir le Wi-Fi vaut mieux que tout faire passer en Bluetooth (une photo, une liste de quelques fichiers). */
+        const val HEAVY = 30_000L
         val ACK_PREFIX = "proximo-ack-v1|".toByteArray()
         const val INV_ASK = 1; const val INV_HAVE = 2
         /** Pas d'inventaire pour moins de 4 messages à envoyer ; 200 identifiants au plus par question (3,2 Ko, passe vite en Bluetooth). */

@@ -72,7 +72,7 @@ fun SettingsScreen(onBack: () -> Unit) {
             Section("Bibliothèque") { LibrarySettings(settings, svc, adminImport) { adminImport = it } }
             Spacer(Modifier.height(14.dp))
             Section("Wi-Fi de secours") {
-                SwitchRow("Ouvrir un Wi-Fi quand il faut", "Pour un appel, une vidéo ou un gros fichier avec un téléphone relié seulement en Bluetooth : Proximo ouvre tout seul un petit Wi-Fi entre vous deux, puis le ferme. Appels et vidéos avec tes contacts seulement. Il faut Android 10 et le Wi-Fi allumé, même sans box.", settings.fallbackWifi) { settings.fallbackWifi = it }
+                SwitchRow("Ouvrir un Wi-Fi quand il faut", "Dès qu'il y a des photos, des fichiers, la liste de la Bibliothèque, une vidéo ou un appel pour un téléphone relié seulement en Bluetooth : Proximo ouvre tout seul un petit Wi-Fi entre vous deux, puis le ferme. Appels et vidéos avec tes contacts seulement. Il faut Android 10 et le Wi-Fi allumé, même sans box.", settings.fallbackWifi) { settings.fallbackWifi = it }
                 if (settings.fallbackWifi && svc != null) svc?.p2p?.localProblem()?.let { Text("Impossible pour l'instant : $it.", color = Px.Warn, fontSize = 12.sp, modifier = Modifier.padding(16.dp, 0.dp, 16.dp, 10.dp)) }
                 Row(Modifier.fillMaxWidth().padding(16.dp, 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) { Text("Journal du Wi-Fi de secours", color = Color.White); Text("Si ça ne marche pas : les étapes des derniers essais. Ni message, ni mot de passe, ni pseudo dedans.", color = Px.Muted, fontSize = 12.sp) }

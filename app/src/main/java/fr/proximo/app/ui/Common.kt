@@ -99,8 +99,8 @@ fun <T> dbState(initial: T, load: suspend (Db) -> T): State<T> {
     return produceState(initial, tick) { value = withContext(Dispatchers.IO) { load(db) } }
 }
 
-/** Réseaux par lesquels ce voisin est vu : « Bluetooth + Wi-Fi direct + box ». */
-fun networksOf(p: Peer): String = listOfNotNull(if (p.ble) "Bluetooth" else null, if (p.wifi) "Wi-Fi direct" else null, if (p.lan) "Wi-Fi de la box" else null).joinToString(" + ")
+/** Réseaux par lesquels ce voisin est vu : « Bluetooth + Wi-Fi direct + Wi-Fi commun ». */
+fun networksOf(p: Peer): String = listOfNotNull(if (p.ble) "Bluetooth" else null, if (p.wifi) "Wi-Fi direct" else null, if (p.lan) "Wi-Fi commun" else null).joinToString(" + ")
 
 /** Bluetooth éteint : on le dit clairement, avec un bouton (Android demande une confirmation, une appli ne peut pas l'allumer seule). */
 @Composable

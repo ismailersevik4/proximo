@@ -122,6 +122,8 @@ class LibraryDb private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "libra
     fun record(id: String): LibRecord? = q("SELECT * FROM records WHERE id=?", id) { read(it) }.firstOrNull()
     fun heads(): List<LibRecordHead> = q("SELECT id, kind, subject, author, scope FROM records ORDER BY t DESC") { LibRecordHead(it.getString(0), it.getString(1), it.getString(2), it.getString(3), it.getString(4) ?: "") }
     fun json(id: String): String? = q("SELECT json FROM records WHERE id=?", id) { it.getString(0) }.firstOrNull()
+    /** Taille totale de ces fiches. */
+    fun jsonBytes(ids: List<String>): Long = ids.chunked(500).sumOf { c -> q("SELECT SUM(LENGTH(json)) FROM records WHERE id IN (${c.joinToString(",") { "?" }})", *c.toTypedArray()) { it.getLong(0) }.firstOrNull() ?: 0L }
     fun recordCount(): Int = q("SELECT COUNT(*) FROM records") { it.getInt(0) }.firstOrNull() ?: 0
     fun removeRecord(id: String) { if (writableDatabase.delete("records", "id=?", arrayOf(id)) > 0) bumpRecords() }
     /**

@@ -113,7 +113,7 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
     @Volatile private var session: Session? = null
     private var channel: WifiP2pManager.Channel? = null
     /** Fermeture d'un groupe en cours : la liaison suivante attend qu'elle soit finie. */
-    private var closing = false
+    @Volatile private var closing = false
     private var awarePaused = false
     private val seenMsgs = LinkedHashSet<String>()
     /** Raison du dernier échec avec chaque voisin, pour l'écran. */
@@ -255,6 +255,25 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
         P2pLog.add("— ouverture demandée ($why)")
         watchBle(s, null)
         prepare(s) { offer(s) }
+    }
+
+    private val preferAskedAt = ConcurrentHashMap<String, Long>()
+    /**
+     * Wi-Fi d'abord : il y a du lourd (photos, liste de la Bibliothèque) pour ce voisin relié seulement en Bluetooth.
+     * Demande l'ouverture si elle est possible, et rend vrai tant qu'elle est en bonne voie (40 s au plus). Faux : le Bluetooth fait tout.
+     */
+    fun prefer(peerId: String): Boolean {
+        if (!running || core.hasWifiLink(peerId)) return false
+        val now = System.currentTimeMillis()
+        val s = session
+        if (s != null && s.peer == peerId) return !s.linked && now - s.started < 40_000
+        if (now < (nextAuto[peerId] ?: 0L) || whyNot(peerId) != null || reserved() != null || callBusy() || closing) return false
+        if ((s != null && inUse(s)) || keys(peerId) == null) return false
+        val ago = now - (preferAskedAt[peerId] ?: 0L)
+        if (ago < 10_000) return ago < 2000 // demandé à l'instant : la liaison est en train de se préparer
+        preferAskedAt[peerId] = now
+        open(peerId, LIB, auto = true)
+        return true
     }
 
     /** Une liaison encore utile (en ouverture, appel en cours, ou transfert dans les 15 dernières secondes) n'est pas prise par un autre. */

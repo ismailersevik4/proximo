@@ -42,7 +42,7 @@ class LanTest {
     @After fun stop() { stops.forEach { it() } }
     private fun waitFor(what: String, ms: Long = 20_000, ok: () -> Boolean): Long { val t = System.currentTimeMillis(); while (!ok()) { if (System.currentTimeMillis() - t > ms) fail("trop long : $what"); Thread.sleep(20) }; return System.currentTimeMillis() - t }
 
-    private inner class Phone(tag: String, make: (Context, String, TransportListener, () -> MeshCore) -> Transport) {
+    private inner class Phone(tag: String, extra: ((String) -> Transport)? = null, make: (Context, String, TransportListener, () -> MeshCore) -> Transport) {
         val ctx = FakePhone(ApplicationProvider.getApplicationContext(), tag).boot()
         val me = Identity.get(ctx).also { it.name = tag }
         val got = CopyOnWriteArrayList<Frame>()
@@ -55,7 +55,7 @@ class LanTest {
         }) { core }
         val lib: Library
         init {
-            core = MeshCore(ctx, listOf(transport)); lib = Library(ctx, core)
+            core = MeshCore(ctx, listOfNotNull(transport, extra?.invoke(me.id))); lib = Library(ctx, core)
             core.handler = { f, from -> if (!lib.handle(f, from)) got.add(f); true }
             core.onLinkUp = { lib.onPeerAppeared(it.id) }
             stops.add { lib.stop(); core.stop() }
@@ -145,4 +145,42 @@ class LanTest {
         assertTrue(new.second < old.second)
     }
     @Test fun listePerdueRedemandee() { val (_, l) = meet(true, 2); assertTrue("$l", l < 40_000) }
+
+    /** Petit Wi-Fi entre deux téléphones : s'ouvre [delayMs] après la demande (jamais si négatif), 5 Mo/s. */
+    private class Direct(val delayMs: Long) {
+        val cores = ConcurrentHashMap<String, () -> MeshCore>(); @Volatile var askedAt = 0L; @Volatile var open = false; @Volatile var bytes = 0L
+        fun want(): Boolean {
+            if (askedAt == 0L) { askedAt = System.currentTimeMillis(); if (delayMs >= 0) Thread { Thread.sleep(delayMs); open = true; val ids = cores.keys.toList(); cores[ids[0]]!!().onLinkReady(ids[1]); cores[ids[1]]!!().onLinkReady(ids[0]) }.start() }
+            return !open && System.currentTimeMillis() - askedAt < 8000
+        }
+        inner class T(val id: String) : Transport {
+            override val name = "p2p"; override val fast = true
+            val q = java.util.concurrent.LinkedBlockingQueue<Pair<String, ByteArray>>(); val n = java.util.concurrent.atomic.AtomicInteger()
+            init { Thread { while (true) { val (p, d) = q.take(); Thread.sleep(d.size / 5000L); n.addAndGet(-d.size); cores[p]!!().onFrame(d, id, name, true) } }.apply { isDaemon = true }.start() }
+            override fun start() {}
+            override fun stop() {}
+            override fun setMode(mode: Int) {}
+            override fun connectedPeers() = if (open) cores.keys.filter { it != id }.toSet() else emptySet()
+            override fun hasFastLink(peerId: String) = open && peerId != id
+            override fun backlog(peerId: String) = n.get()
+            override fun send(peerId: String, data: ByteArray): Boolean { if (!open) return false; bytes += data.size; n.addAndGet(data.size); q.add(peerId to data); return true }
+        }
+    }
+    private fun meetWifi(delayMs: Long, small: Boolean = false): Pair<Long, Direct> {
+        val w = Slow(true, 0); val d = Direct(delayMs)
+        fun p(tag: String) = Phone(tag, { d.T(it) }) { _, id, _, core -> w.T(id).also { w.cores[id] = core; d.cores[id] = core } }.also { it.core.wantFast = { d.want() } }
+        val a = p("a"); val b = p("b"); a.share(if (small) 2 else 150); a.core.start(); b.core.start()
+        val photos = if (small) 0 else 20
+        repeat(photos) { a.send(Frame.PUBLIC, Hex.enc(Frame.BROADCAST), 150_000) } // 3 Mo de photos
+        Thread.sleep(500); val t = System.currentTimeMillis(); a.core.onLinkReady(b.me.id); b.core.onLinkReady(a.me.id)
+        waitFor("bibliothèque", 100_000) { b.lib.catalogue().size == (if (small) 2 else 150) }; val l = System.currentTimeMillis() - t
+        waitFor("photos", 100_000) { b.got.count { it.type == Frame.PUBLIC } == photos }
+        println("Wi-Fi ouvert après $delayMs ms : bibliothèque $l ms, tout en ${System.currentTimeMillis() - t} ms, ${d.bytes / 1000} Ko en Wi-Fi")
+        return System.currentTimeMillis() - t to d
+    }
+    @Test fun wifiDAbord() {
+        val (fast, d) = meetWifi(4000); assertTrue("trop lent : $fast", fast < 12_000); assertTrue(d.bytes > 3_000_000)
+        val (_, none) = meetWifi(-1); assertEquals("le Bluetooth fait tout si le Wi-Fi ne s'ouvre pas", 0, none.bytes)
+    }
+    @Test fun petiteListeSansOuvrirLeWifi() { val (_, d) = meetWifi(1000, small = true); assertEquals(0L, d.askedAt) }
 }

@@ -627,9 +627,9 @@ class Library(private val ctx: Context, private val core: MeshCore) {
             var sources = sourcesFor(cid, linked).filter { (d.item.bleOk && !carried) || core.hasWifiLink(it) }
             var note: String? = null
             if (sources.isEmpty()) note = if (sourcesFor(cid, linked).isNotEmpty()) "Le voisin qui l'a n'est relié qu'en Bluetooth : ce fichier est trop gros, il faut le Wi-Fi" else "En attente d'un voisin qui a ce fichier"
-            // Personne en Wi-Fi alors qu'il reste plus de 1 Mo : on ouvre le Wi-Fi de secours avec un voisin qui a le fichier.
+            // Personne en Wi-Fi alors qu'il reste plus de 100 Ko : on ouvre le Wi-Fi de secours avec un voisin qui a le fichier.
             val left = (d.item.pieces - d.have).toLong() * d.item.pieceSize
-            if (left > 1_000_000L || carried) MeshService.instance?.p2p?.let { w ->
+            if (left > 100_000L || carried) MeshService.instance?.p2p?.let { w ->
                 val all = sourcesFor(cid, linked)
                 if (all.isNotEmpty() && all.none { core.hasWifiLink(it) }) {
                     val opening = w.openingWith
@@ -967,12 +967,15 @@ class Library(private val ctx: Context, private val core: MeshCore) {
             batch = JSONArray(); bytes = 0
             return true
         }
+        var left = db.jsonBytes(ids)
         for (id in ids) {
             val j = db.json(id) ?: continue
             // (Relu à chaque fois : un Wi-Fi peut s'ouvrir ou se fermer en cours de route.)
             val limit = if (core.hasWifiLink(peerId)) 120_000 else 12_000
             if (bytes > 0 && bytes + j.length > limit && !flush()) return false
-            batch.put(j); bytes += j.length
+            // Longue liste : le Wi-Fi s'ouvre ; le Bluetooth commence sans attendre, et la suite passe par le Wi-Fi dès qu'il est là.
+            if (bytes == 0) core.heavyFor(peerId, left)
+            batch.put(j); bytes += j.length; left -= j.length
         }
         return flush()
     }

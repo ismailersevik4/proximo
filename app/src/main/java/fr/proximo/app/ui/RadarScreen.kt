@@ -101,7 +101,7 @@ fun RadarScreen(onOpenChat: (String) -> Unit) {
             // Sans Wi-Fi Aware, le Wi-Fi de secours s'ouvre quand il faut : ce n'est pas une panne (mais il a besoin du Bluetooth pour s'ouvrir).
             val onDemand = wifi?.enabled != true && svc?.p2p?.ready == true && ble?.enabled == true
             Chip(if (wifi?.enabled == true) "Wi-Fi direct ✓" else if (onDemand) "Wi-Fi à la demande ✓" else "Wi-Fi direct ✗", wifi?.enabled == true || onDemand)
-            if (status[Modes.LAN]?.enabled == true) Chip("Wi-Fi de la box ✓", true)
+            if (status[Modes.LAN]?.enabled == true) Chip("Wi-Fi commun ✓", true)
             key(settingsTick) { Chip("Mode : " + when (settings.mode) { Modes.PORTEE -> "portée"; Modes.BATTERIE -> "batterie"; else -> "normal" }, null) }
         }
         // Tous les avertissements des transports, y compris ceux d'un Bluetooth « actif » qui ne marche qu'à moitié
@@ -114,7 +114,7 @@ fun RadarScreen(onOpenChat: (String) -> Unit) {
             Radar(peers, contacts, onTap = { selected = it })
         }
         Text(
-            if (peers.isEmpty()) "Les téléphones qui ont Proximo apparaissent ici dès qu'ils sont à portée (Bluetooth, Wi-Fi direct ou même box)."
+            if (peers.isEmpty()) "Les téléphones qui ont Proximo apparaissent ici dès qu'ils sont à portée (Bluetooth, Wi-Fi direct ou même Wi-Fi)."
             else "Appuie sur un téléphone pour l'ajouter, lui écrire ou l'appeler. Les « ? » ne sont pas encore dans tes contacts.",
             color = Px.Muted, fontSize = 13.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(20.dp, 0.dp, 20.dp, 14.dp),
         )

@@ -75,6 +75,7 @@ class MeshService : Service() {
         p2p.resumeAware = { scope.launch { core.restart(Modes.WIFI) } } // sur le fil principal, comme les autres relances
         p2p.reserved = { if (server.state.value.hotspot != null) "le Wi-Fi du quartier est allumé sur ce téléphone" else null }
         p2p.callBusy = { calls.state.value.phase != fr.proximo.app.call.CallState.IDLE }
+        core.wantFast = { id -> p2p.prefer(id) }
         core.onNeedFast = { id -> p2p.open(id, P2pTransport.VIDEO, auto = true) }
         messenger = Messenger(this, core)
         updater = Updater(this, core)

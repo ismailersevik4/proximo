@@ -4,7 +4,7 @@ Messagerie Android **sans Internet** : les téléphones se parlent directement e
 
 Conçu et développé par **Ismail Ersevik**.
 
-## Ce que fait l'appli (version 1.19.1, APK 50)
+## Ce que fait l'appli (version 1.20.0, APK 51)
 
 - **Radar** : les téléphones Proximo à portée, avec distance approximative, ceux déjà en contact et les inconnus (« ? »).
 - **Contacts** : ajout depuis le radar, par QR code ou par code `PRX-XXXX-XXXX` (l'ajout se fait dès que les deux téléphones sont à portée).
@@ -27,7 +27,8 @@ Conçu et développé par **Ismail Ersevik**.
 - **Test de liaison** vers un contact : chemin emprunté (direct ou via combien de relais) et temps d'aller-retour.
 - **Relais fixe** : un téléphone laissé branché relaie à portée maximale, sans sonner ni notifier.
 - **Bluetooth seul** : indiqué dans la discussion ; photos et vocaux plus légers quand il n'y a pas de Wi-Fi direct.
-- **Même box** (1.19.1) : deux téléphones sur le même Wi-Fi (box même sans Internet, partage de connexion, Wi-Fi du quartier) se trouvent et se parlent par lui, même Bluetooth éteint : demandes de contact, messages, Bibliothèque, appels, fichiers. Identité prouvée comme sur les autres réseaux. Ne marche pas si la box isole ses appareils (Wi-Fi « invité ») : les autres réseaux prennent alors le relais.
+- **Wi-Fi d'abord** (1.20.0) : le Bluetooth sert à se trouver et aux petits messages ; dès qu'il y a du lourd pour un voisin (photos, liste de la Bibliothèque, fichiers, plus de 30 Ko en tout), le Wi-Fi de secours s'ouvre tout seul, sans box, et se ferme quand il ne sert plus. Le Bluetooth commence sans attendre et garde tout si le Wi-Fi ne s'ouvre pas. Android 10 et plus, Wi-Fi allumé, deux téléphones à la fois.
+- **Wi-Fi commun** (1.19.1) : deux téléphones sur le même Wi-Fi (box même sans Internet, partage de connexion, Wi-Fi du quartier) se trouvent et se parlent par lui, même Bluetooth éteint : demandes de contact, messages, Bibliothèque, appels, fichiers. Identité prouvée comme sur les autres réseaux. Ne marche pas si la box isole ses appareils (Wi-Fi « invité ») : les autres réseaux prennent alors le relais.
 - **Première rencontre plus rapide** (1.19.1) : en Bluetooth, les demandes de contact et la liste de la Bibliothèque passent avant les photos et les gros fichiers ; un échange de liste perdu est redemandé en quelques secondes. Bandeau « Bluetooth éteint » avec un bouton pour l'activer.
 - **Wi-Fi de secours** (1.17.0) : quand deux téléphones ne sont reliés qu'en Bluetooth (l'un des deux n'a pas le Wi-Fi Aware), Proximo ouvre tout seul un petit Wi-Fi entre eux pour un appel, une vidéo, un fichier de la Bibliothèque de plus de 1 Mo ou une mise à jour, puis le ferme quand il ne sert plus. Rien à accepter : le nom et le mot de passe, nouveaux à chaque fois, passent chiffrés par le Bluetooth. Android 10 et plus, Wi-Fi allumé, version 1.17.1 des deux côtés (journal des essais dans les réglages) ; appels et vidéos entre contacts seulement ; une liaison à la fois ; désactivable dans les réglages.
 - **Groupes modifiables** : le créateur ajoute ou retire des membres (le retrait change la clé du groupe).
