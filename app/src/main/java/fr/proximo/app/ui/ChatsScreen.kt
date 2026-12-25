@@ -94,7 +94,7 @@ private fun ChatActions(c: ChatSummary, onDismiss: () -> Unit, onClear: () -> Un
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDismiss, containerColor = Px.Card,
         title = { Text(c.name, color = Color.White) },
-        text = { Text(if (isAll) "Vider ton historique de « Tout le monde » sur ce téléphone ? Le canal reste." else "Que veux-tu faire ? Les messages ne sont effacés que sur ce téléphone.", color = Px.Muted) },
+        text = { Column { Text(if (isAll) "Vider ton historique de « Tout le monde » sur ce téléphone, avec ses photos et vidéos ? Le canal reste." else "Que veux-tu faire ? Les messages, photos, vidéos et fichiers ne sont effacés que sur ce téléphone.", color = Px.Muted); NotFetchedWarning(c.chat) } },
         confirmButton = {
             androidx.compose.material3.TextButton(onClick = onClear) { Text("Effacer les messages", color = Px.Danger) }
             if (!isAll) androidx.compose.material3.TextButton(onClick = onRemove) { Text(if (c.isGroup) "Quitter le groupe" else "Supprimer le contact", color = Px.Danger) }

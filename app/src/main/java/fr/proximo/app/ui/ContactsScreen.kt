@@ -161,7 +161,7 @@ fun ContactsScreen(onBack: () -> Unit, onOpenChat: (String) -> Unit) {
         AlertDialog(
             onDismissRequest = { toDelete = null }, containerColor = Px.Card,
             title = { Text("Supprimer ${c.name} ?", color = Color.White) },
-            text = { Text("Le contact et vos messages seront effacés de ce téléphone.", color = Px.Muted) },
+            text = { Column { Text("Le contact et vos messages, avec leurs photos, vidéos et fichiers, seront effacés de ce téléphone.", color = Px.Muted); NotFetchedWarning(c.id) } },
             confirmButton = { TextButton(onClick = { val id = c.id; toDelete = null; Thread { Db.get(ctx).deleteContact(id) }.start() }) { Text("Supprimer", color = Px.Danger) } },
             dismissButton = { TextButton(onClick = { toDelete = null }) { Text("Annuler", color = Px.Muted) } },
         )

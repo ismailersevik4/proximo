@@ -56,6 +56,21 @@ class Settings private constructor(ctx: Context) {
         get() = p.getInt("autoGetMb", fr.proximo.app.library.ChatFile.AUTO_MB)
         set(v) { p.edit().putInt("autoGetMb", v).apply(); bump() }
 
+    /** Photos et vidéos reçues enregistrées toutes seules dans la galerie du téléphone (éteint au départ). */
+    var autoSave: Boolean
+        get() = p.getBoolean("autoSave", false)
+        set(v) { p.edit().putBoolean("autoSave", v).apply(); bump() }
+    var autoSavePhotos: Boolean
+        get() = p.getBoolean("autoSavePhotos", true)
+        set(v) { p.edit().putBoolean("autoSavePhotos", v).apply(); bump() }
+    var autoSaveVideos: Boolean
+        get() = p.getBoolean("autoSaveVideos", true)
+        set(v) { p.edit().putBoolean("autoSaveVideos", v).apply(); bump() }
+    /** Jusqu'à cette taille (en Mo) ; -1 = sans limite. */
+    var autoSaveMb: Int
+        get() = p.getInt("autoSaveMb", 100)
+        set(v) { p.edit().putInt("autoSaveMb", v).apply(); bump() }
+
     /** Clé privée du super admin de la Bibliothèque (seulement sur le téléphone d'Ismail, importée à la main). */
     var adminKey: String?
         get() = p.getString("adminKey", null)

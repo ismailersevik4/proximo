@@ -756,7 +756,7 @@ class Library(private val ctx: Context, private val core: MeshCore) {
         db.saveLocal(l.copy(path = final.absolutePath, complete = true, bits = ByteArray(0)))
         progress.value = progress.value - cid
         announceHaveSoon()
-        chatFiles[cid]?.let { if (!it.mine) carrier.arrived(it, me.id) }
+        chatFiles[cid]?.let { if (!it.mine) { carrier.arrived(it, me.id); fr.proximo.app.core.Saver.arrived(ctx, it.mid) } }
         fr.proximo.app.mesh.MeshService.instance?.messenger?.event((if (isChat(cid)) "Fichier reçu : « ${d.item.title} »" else "Bibliothèque : « ${d.item.title} » est sur ton téléphone") + speed(d))
     }
 

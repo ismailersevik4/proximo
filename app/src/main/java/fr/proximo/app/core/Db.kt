@@ -210,6 +210,11 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "proximo.db",
     // ---------- messages ----------
     fun messages(chat: String, limit: Int = 500): List<Message> =
         q("SELECT * FROM messages WHERE chat=? ORDER BY $ARRIVAL DESC LIMIT $limit", chat) { readMsg(it) }.asReversed()
+    /** Messages qui peuvent contenir une photo ou une vidéo (tous, ou ceux d'une discussion), les plus récents d'abord. */
+    fun mediaMessages(chat: String?): List<Message> {
+        val w = "kind IN ('${Message.PHOTO}','${Message.VIDEO}','${Message.FILE}')"
+        return if (chat == null) q("SELECT * FROM messages WHERE $w ORDER BY $ARRIVAL DESC") { readMsg(it) } else q("SELECT * FROM messages WHERE chat=? AND $w ORDER BY $ARRIVAL DESC", chat) { readMsg(it) }
+    }
     fun message(mid: String): Message? = q("SELECT * FROM messages WHERE mid=?", mid) { readMsg(it) }.firstOrNull()
     private fun readMsg(c: Cursor) = Message(c.getString(0), c.getString(1), c.getString(2), c.getInt(3) == 1, c.getString(4), c.getString(5), c.getString(6), c.getLong(7), c.getInt(8), c.getInt(9) == 1, c.getString(10) ?: "", c.getString(11) ?: "", c.getLong(12))
 

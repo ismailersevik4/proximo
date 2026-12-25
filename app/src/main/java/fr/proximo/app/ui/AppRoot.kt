@@ -101,7 +101,7 @@ fun AppRoot(activity: MainActivity) {
             activity.pendingChat = null
             // Déjà sur cette discussion : on ne l'empile pas une deuxième fois.
             val cur = nav.currentBackStackEntry
-            val plain = c == "contacts" || c == "moderation"
+            val plain = c == "contacts" || c == "moderation" || c == "gallery"
             if (c.startsWith("page:")) nav.navigate("page/${c.removePrefix("page:")}") { launchSingleTop = true }
             else if (c.startsWith("game:")) nav.navigate("game/${c.removePrefix("game:")}") { launchSingleTop = true }
             else {
@@ -154,11 +154,13 @@ fun AppRoot(activity: MainActivity) {
                 composable("radar") { RadarScreen(onOpenChat = { nav.navigate("chat/$it") }) }
                 composable("chats") { ChatsScreen(onOpen = { nav.navigate("chat/$it") }, onNewGroup = { nav.navigate("newgroup") }, onAdd = { nav.navigate("contacts") }, onBackup = { nav.navigate("backup") }) }
                 composable("quartier") { QuartierScreen(onOpenChat = { nav.navigate("chat/$it") }, onOpenPage = { nav.navigate("page/$it") }, onOpenPost = { nav.navigate("post/$it") }, onEditMyPage = { nav.navigate("mypage") }, onModeration = { nav.navigate("moderation") }) }
-                composable("all") { ChatScreen(Db.ALL, onBack = null, onOpenContacts = { nav.navigate("contacts") }) }
-                composable("profile") { ProfileScreen(onContacts = { nav.navigate("contacts") }, onSettings = { nav.navigate("settings") }, onServer = { nav.navigate("server") }, onGames = { nav.navigate("games") }, onBackup = { nav.navigate("backup") }, onMove = { nav.navigate("move") }) }
+                composable("all") { ChatScreen(Db.ALL, onBack = null, onGallery = { nav.navigate("gallery/$it") }, onOpenContacts = { nav.navigate("contacts") }) }
+                composable("profile") { ProfileScreen(onGallery = { nav.navigate("gallery") }, onContacts = { nav.navigate("contacts") }, onSettings = { nav.navigate("settings") }, onServer = { nav.navigate("server") }, onGames = { nav.navigate("games") }, onBackup = { nav.navigate("backup") }, onMove = { nav.navigate("move") }) }
+                composable("gallery") { GalleryScreen(null, onBack = { nav.popBackStack() }, onPlay = { nav.navigate("libplay/$it") }, onOpenChat = { nav.navigate("chat/$it") }) }
+                composable("gallery/{chat}") { e -> GalleryScreen(e.arguments?.getString("chat"), onBack = { nav.popBackStack() }, onPlay = { nav.navigate("libplay/$it") }, onOpenChat = { nav.navigate("chat/$it") }) }
                 composable("backup") { BackupScreen(onBack = { nav.popBackStack() }) }
                 composable("move") { MoveScreen(onBack = { nav.popBackStack() }) }
-                composable("chat/{id}") { e -> ChatScreen(e.arguments?.getString("id") ?: Db.ALL, onBack = { nav.popBackStack() }, onOpenContacts = { nav.navigate("contacts") }, onGames = { nav.navigate("games/$it") }, onPlay = { nav.navigate("libplay/$it") }) }
+                composable("chat/{id}") { e -> ChatScreen(e.arguments?.getString("id") ?: Db.ALL, onBack = { nav.popBackStack() }, onGallery = { nav.navigate("gallery/$it") }, onOpenContacts = { nav.navigate("contacts") }, onGames = { nav.navigate("games/$it") }, onPlay = { nav.navigate("libplay/$it") }) }
                 composable("contacts") { ContactsScreen(onBack = { nav.popBackStack() }, onOpenChat = { nav.navigate("chat/$it") }) }
                 composable("newgroup") { NewGroupScreen(onBack = { nav.popBackStack() }, onCreated = { nav.popBackStack(); nav.navigate("chat/$it") }) }
                 composable("settings") { SettingsScreen(onBack = { nav.popBackStack() }) }

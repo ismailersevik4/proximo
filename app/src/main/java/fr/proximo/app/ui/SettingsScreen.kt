@@ -65,6 +65,8 @@ fun SettingsScreen(onBack: () -> Unit) {
                 SwitchRow("Messages privés des inconnus", "Accepter les messages privés de téléphones qui ne sont pas dans tes contacts.", settings.allowUnknownDm) { settings.allowUnknownDm = it }
             }
             Spacer(Modifier.height(14.dp))
+            Section("Photos et vidéos") { AutoSaveSettings(settings, svc) }
+            Spacer(Modifier.height(14.dp))
             Section("Relais fixe") {
                 SwitchRow("Ce téléphone sert de relais", "Pour un téléphone laissé branché à un endroit fixe (fenêtre, magasin) : il relaie les messages des autres à portée maximale, sans sonner, sans notification et sans prendre d'appel. Désactive-le pour t'en servir normalement.", settings.relayMode) { settings.relayMode = it }
             }
@@ -147,6 +149,35 @@ private fun SwitchRow(title: String, desc: String, checked: Boolean, onChange: (
         Column(Modifier.weight(1f)) { Text(title, color = Color.White); Text(desc, color = Px.Muted, fontSize = 12.sp) }
         Switch(checked, onChange, colors = SwitchDefaults.colors(checkedThumbColor = Px.Bg, checkedTrackColor = Px.Accent))
     }
+}
+
+/** Enregistrement automatique des photos et vidéos reçues dans la galerie du téléphone. */
+@Composable
+private fun AutoSaveSettings(settings: Settings, svc: MeshService?) {
+    settings.changes.collectAsState().value // lu ici : le choix touché se colore tout de suite
+    val ctx = LocalContext.current
+    var unlimited by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    val ask = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) settings.autoSave = true else svc?.messenger?.event("Stockage refusé : autorise-le dans les réglages Android de Proximo")
+    }
+    SwitchRow("Enregistrer automatiquement sur le téléphone", "Les photos et vidéos de tes contacts et de tes groupes vont toutes seules dans la galerie, album « Proximo » (jamais celles de « Tout le monde »). Tes autres applis peuvent alors les voir. Seulement ce qui arrive à partir de maintenant.", settings.autoSave) {
+        if (it && fr.proximo.app.core.Saver.needsPermission(ctx)) ask.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) else settings.autoSave = it
+    }
+    if (settings.autoSave) Column(Modifier.fillMaxWidth().padding(16.dp, 4.dp, 16.dp, 12.dp)) {
+        Text("Quoi", color = Color.White, fontSize = 14.sp)
+        Choices(listOf(3 to "Photos et vidéos", 1 to "Photos seulement", 2 to "Vidéos seulement"), (if (settings.autoSavePhotos) 1 else 0) + (if (settings.autoSaveVideos) 2 else 0)) { settings.autoSavePhotos = it and 1 != 0; settings.autoSaveVideos = it and 2 != 0 }
+        Text("Jusqu'à quelle taille", color = Color.White, fontSize = 14.sp, modifier = Modifier.padding(top = 12.dp))
+        Choices(listOf(25 to "25 Mo", 100 to "100 Mo", 200 to "200 Mo", -1 to "Sans limite"), settings.autoSaveMb) { if (it < 0 && settings.autoSaveMb >= 0) unlimited = true else settings.autoSaveMb = it }
+        if (settings.autoSaveMb < 0) Text("⚠️ Sans limite : même les films sont copiés. Chacun prend alors deux fois sa place (dans Proximo et dans la galerie).", color = Px.Warn, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+        else Text("Les plus gros restent dans Proximo : tu peux les enregistrer toi-même.", color = Px.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+    }
+    if (unlimited) androidx.compose.material3.AlertDialog(
+        onDismissRequest = { unlimited = false }, containerColor = Px.Card,
+        title = { Text("Ça peut prendre beaucoup de place", color = Color.White) },
+        text = { Text("Sans limite, même les films sont copiés dans la galerie. Un film de 2 Go prend alors 4 Go : 2 dans Proximo et 2 dans la galerie. Proximo s'arrête de copier quand il reste moins de 2 Go.\n\nIl reste ${sizeText(fr.proximo.app.core.Saver.free())} sur ce téléphone.", color = Px.Muted) },
+        confirmButton = { TextButton(onClick = { unlimited = false; settings.autoSaveMb = -1 }) { Text("Activer quand même") } },
+        dismissButton = { TextButton(onClick = { unlimited = false }) { Text("Annuler", color = Px.Muted) } },
+    )
 }
 
 /** Réglages de la Bibliothèque : place maximale des fichiers reçus et clé du super admin. */

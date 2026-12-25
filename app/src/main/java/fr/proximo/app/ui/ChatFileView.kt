@@ -79,7 +79,7 @@ private class FileInfo(val f: ChatFile?, val local: fr.proximo.app.library.LibLo
 /** Contenu de la bulle d'un message avec fichier joint. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun FileContent(m: Message, onPlay: (String) -> Unit, onLong: () -> Unit) {
+fun FileContent(m: Message, onPlay: (String) -> Unit, saver: SaveActions, onView: () -> Unit, onLong: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val svc by serviceState()
@@ -108,6 +108,7 @@ fun FileContent(m: Message, onPlay: (String) -> Unit, onLong: () -> Unit) {
         if (!ready) { if (playable && p != null && p.have > 0) onPlay(f.cid); return }
         if (playable) { onPlay(f.cid); return }
         if (f.item.isApk) { apk = true; return }
+        if (f.mime.startsWith("image/") && f.size < 40_000_000) { onView(); return }
         lib?.shareUri(f.cid)?.let { view(it, f.mime) }
     }
     fun get() { scope.launch { withContext(Dispatchers.IO) { lib?.download(f.cid) }?.let { toast(it) } } }
@@ -145,6 +146,7 @@ fun FileContent(m: Message, onPlay: (String) -> Unit, onLong: () -> Unit) {
             ready -> Row {
                 TextButton(onClick = { open() }) { Text(if (playable) "Lire" else "Ouvrir") }
                 TextButton(onClick = { save.launch(f.name) }) { Text("Enregistrer") }
+                if (f.item.isVideo || f.mime.startsWith("image/")) TextButton(onClick = { scope.launch { withContext(Dispatchers.IO) { fr.proximo.app.core.Gallery.one(ctx, m.mid) }?.let { saver.gallery(listOf(it)) } } }) { Text("Galerie") }
             }
             p != null -> {
                 LinearProgressIndicator(progress = { p.have / maxOf(1, p.total).toFloat() }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp), color = Px.Accent, trackColor = Color.Black.copy(alpha = 0.3f))

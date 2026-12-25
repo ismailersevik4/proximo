@@ -31,6 +31,7 @@ import fr.proximo.app.mesh.Peer
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -144,20 +145,69 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
     fun sendFile(chat: String, uri: Uri?, own: File? = null) {
         val lib = MeshService.instance?.library ?: return
         if (chat == Db.ALL) { event("Dans « Tout le monde », partage tes fichiers avec la Bibliothèque"); return }
+        scope.launch { files.withLock { sendFileNow(lib, chat, uri, own) } }
+    }
+    /** Un seul fichier préparé à la fois : ils partent dans l'ordre où on les a choisis. */
+    private val files = kotlinx.coroutines.sync.Mutex()
+    private fun sendFileNow(lib: fr.proximo.app.library.Library, chat: String, uri: Uri?, own: File?): Boolean = try {
+        val (f, blob) = lib.prepareChatFile(chat, uri, own)
+        sendMessageNow(chat, Message.FILE, f.body(), blob, 0, Frame.DEFAULT_TTL, fileCid = f.cid)
+    } catch (e: Throwable) { Log.w(tag, "fichier joint", e); event("Envoi impossible : ${if (e is OutOfMemoryError) "mémoire insuffisante" else e.message}"); false }
+
+    /** Envoi de plusieurs éléments choisis : (numéro en cours, total). */
+    val batch = MutableStateFlow<Pair<Int, Int>?>(null)
+    /**
+     * Envoie des photos, vidéos et fichiers choisis sur le téléphone, l'un après l'autre et dans l'ordre. Une photo est réduite
+     * ([light] : davantage, en Bluetooth) et un GIF part tel quel ; le reste part en fichier joint. [asFiles] : tout part tel quel.
+     */
+    fun sendMany(chat: String, uris: List<Uri>, light: Boolean, asFiles: Boolean = false) {
+        if (uris.isEmpty()) return
+        // L'accès à un fichier choisi ne dure que le temps de l'écran : il est gardé tout de suite, pour ceux qui attendent leur tour.
+        val kept = uris.filter { try { ctx.contentResolver.takePersistableUriPermission(it, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION); true } catch (e: Exception) { false } }
         scope.launch {
-            try {
-                val (f, blob) = lib.prepareChatFile(chat, uri, own)
-                sendMessageNow(chat, Message.FILE, f.body(), blob, 0, Frame.DEFAULT_TTL, fileCid = f.cid)
-            } catch (e: Throwable) { Log.w(tag, "fichier joint", e); event("Envoi impossible : ${if (e is OutOfMemoryError) "mémoire insuffisante" else e.message}") }
+            files.withLock {
+                val used = HashSet<Uri>(); var ok = 0
+                try {
+                    uris.forEachIndexed { i, u ->
+                        if (uris.size > 1) batch.value = i + 1 to uris.size
+                        val type = try { ctx.contentResolver.getType(u) } catch (e: Exception) { null } ?: ""
+                        val sent = try { if (!asFiles && type.startsWith("image/")) sendImageNow(chat, u, light) else sendOther(chat, u).also { if (it) used.add(u) } }
+                            catch (e: Throwable) { Log.w(tag, "envoi $i", e); false }
+                        if (sent) ok++
+                    }
+                } finally {
+                    batch.value = null
+                    // Une photo a été recopiée dans le message : l'accès à l'original ne sert plus (sauf s'il est partagé ailleurs).
+                    val busy = try { fr.proximo.app.library.LibraryDb.get(ctx).locals().mapNotNull { it.uri }.toSet() } catch (e: Exception) { null }
+                    if (busy != null) for (u in kept) if (u !in used && u.toString() !in busy) try { ctx.contentResolver.releasePersistableUriPermission(u, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
+                }
+                if (uris.size > 1) event(if (ok == uris.size) "$ok éléments envoyés" else "$ok sur ${uris.size} envoyés")
+            }
         }
     }
-    /** GIF trop gros pour le message : copié dans l'appli (la galerie ne donne qu'un accès passager), puis envoyé en fichier. */
-    fun sendGifFile(chat: String, uri: Uri) {
-        scope.launch {
+    private fun sendImageNow(chat: String, uri: Uri, light: Boolean): Boolean {
+        val photos = fr.proximo.app.ui.Photos
+        // Un GIF part tel quel, pour qu'il bouge encore : dans le message s'il est petit, sinon comme un fichier joint.
+        if (photos.isGif(ctx, uri)) {
+            photos.raw(ctx, uri, fr.proximo.app.library.ChatFile.INLINE_MAX)?.let { return sendMessageNow(chat, Message.PHOTO, "", it, 0, Frame.DEFAULT_TTL) }
+            if (chat == Db.ALL) { event("GIF trop lourd pour « Tout le monde » (0,9 Mo au maximum)"); return false }
             val f = File(ctx.cacheDir, "Animation-${System.currentTimeMillis() % 100000}.gif")
-            try { ctx.contentResolver.openInputStream(uri)?.use { i -> f.outputStream().use { o -> i.copyTo(o) } }; sendFile(chat, null, f) } catch (e: Exception) { f.delete(); event("GIF illisible") }
+            return try {
+                ctx.contentResolver.openInputStream(uri)?.use { i -> f.outputStream().use { o -> i.copyTo(o) } }
+                sendFileNow(MeshService.instance?.library ?: return false, chat, null, f)
+            } catch (e: Exception) { event("GIF illisible"); false } finally { f.delete() }
         }
+        val b = photos.compress(ctx, uri, light) ?: run { event("Photo illisible"); return false }
+        return sendMessageNow(chat, Message.PHOTO, "", b, 0, Frame.DEFAULT_TTL)
     }
+    private fun sendOther(chat: String, uri: Uri): Boolean {
+        if (chat != Db.ALL) return sendFileNow(MeshService.instance?.library ?: return false, chat, uri, null)
+        val (res, err) = fr.proximo.app.ui.Videos.load(ctx, uri)
+        if (res == null) { event(err ?: "Vidéo illisible"); return false }
+        return sendMessageNow(chat, Message.VIDEO, res.second.toString(), res.first, Frame.FLAG_WIFI_ONLY, Frame.DEFAULT_TTL)
+    }
+    /** Petite notification d'information (ouvre l'appli). */
+    fun notifyInfo(title: String, text: String) = notify(title, text, "gallery", false)
     /** Vidéo courte dans « Tout le monde » : uniquement par Wi-Fi, comme les autres messages pour les relais. (En privé et en groupe, une vidéo est un fichier joint.) */
     fun sendVideo(chat: String, mp4: ByteArray, seconds: Int) = sendMessage(chat, Message.VIDEO, seconds.toString(), mp4, flags = Frame.FLAG_WIFI_ONLY)
 
@@ -942,6 +992,8 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
         // Une heure d'envoi « dans le futur » (horloge de l'expéditeur en avance) est ramenée à maintenant.
         val sentAt = inn.json.optLong("t", now).coerceAtMost(now)
         db.saveMessage(Message(mid, chat, from, false, kind, body, file, sentAt, Message.DELIVERED, isOpen, route, senderName, now))
+        // (Un gros fichier n'est pas encore là : la Bibliothèque refera cet appel à la fin de sa réception.)
+        if (kind == Message.PHOTO || kind == Message.VIDEO || kind == Message.FILE) fr.proximo.app.core.Saver.arrived(ctx, mid)
         // Réactions et votes arrivés avant ce message : ils s'y accrochent maintenant.
         try { val key = "rx:$chat:${mid.take(8)}"; db.kv(key)?.takeIf { it.length > 2 }?.let { w -> val o = Db.jsonObj(w); o.keys().forEach { s -> val r = o.optJSONObject(s); if (r != null) db.setReaction(chat, mid, s, r.optString("e"), r.optLong("t")) else db.setReaction(chat, mid, s, o.optString(s), 1L) }; db.kv(key, "") } } catch (_: Exception) {}
         val late = now - sentAt > 3600_000L
