@@ -61,6 +61,7 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
         }
         /** Un wizz toutes les 30 s au plus vers un même contact. */
         const val WIZZ_EVERY_MS = 30_000L
+        const val SOSOK_TEXT = "✅ Je vais bien : mon SOS est terminé."
         /** Un SOS déclenche la sirène jusqu'à 24 h après son envoi (il peut mettre des heures à arriver par les porteurs). */
         const val SOS_SIREN_MS = 24 * 3600_000L
         /** « · il y a 40 min » ; rien pour un SOS tout frais (ou si l'horloge de l'expéditeur est en avance). */
@@ -157,8 +158,8 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
             try { ctx.contentResolver.openInputStream(uri)?.use { i -> f.outputStream().use { o -> i.copyTo(o) } }; sendFile(chat, null, f) } catch (e: Exception) { f.delete(); event("GIF illisible") }
         }
     }
-    /** Vidéo courte : uniquement par Wi-Fi direct, un seul relais au maximum. */
-    fun sendVideo(chat: String, mp4: ByteArray, seconds: Int) = sendMessage(chat, Message.VIDEO, seconds.toString(), mp4, flags = Frame.FLAG_WIFI_ONLY, ttl = 1) // ttl 1 = un seul relais (2 en permettait deux)
+    /** Vidéo courte dans « Tout le monde » : uniquement par Wi-Fi, comme les autres messages pour les relais. (En privé et en groupe, une vidéo est un fichier joint.) */
+    fun sendVideo(chat: String, mp4: ByteArray, seconds: Int) = sendMessage(chat, Message.VIDEO, seconds.toString(), mp4, flags = Frame.FLAG_WIFI_ONLY)
 
     /** Peut-on envoyer une vidéo vers cette discussion maintenant ? (il faut une prise Wi-Fi direct) */
     fun canSendVideo(chat: String): Boolean = when {
@@ -204,6 +205,7 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
     /** Numéros des notifications de SOS affichées (une par personne) : elles s'en vont quand on ouvre « Tout le monde ». */
     private val sosNotifs: MutableSet<Int> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     @Volatile private var sirenUntil = 0L
+    @Volatile private var sirenFrom = ""
     private val sirenRunning = java.util.concurrent.atomic.AtomicBoolean(false)
     private val sirenTimes = java.util.concurrent.CopyOnWriteArrayList<Long>()
     private val lastSiren = java.util.concurrent.ConcurrentHashMap<String, Long>()
@@ -237,7 +239,7 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
         if (sirenTimes.size >= 3 || !sirenRunning.compareAndSet(false, true)) return
         sirenTimes.add(now); if (lastSiren.size > 500) lastSiren.clear()
         // Proximo déjà ouvert sous les yeux : 4 secondes suffisent, l'alerte est à l'écran.
-        lastSiren[from] = now; sirenUntil = now + if (fr.proximo.app.MainActivity.isForeground) 4_000 else 15_000
+        lastSiren[from] = now; sirenFrom = from; sirenUntil = now + if (fr.proximo.app.MainActivity.isForeground) 4_000 else 15_000
         Thread {
             val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             var tg: ToneGenerator? = null
@@ -261,10 +263,15 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
         val body = JSONObject().put("t", text.trim().take(500)).apply { if (lat != null && lon != null) put("lat", lat).put("lon", lon) }.toString()
         sendMessage(Db.ALL, Message.SOS, body, null)
     }
+    /** « Je vais bien » : termine mes SOS chez tous ceux à qui il arrive (signé, comme le SOS : personne d'autre ne peut le faire). */
+    fun endSos() {
+        val now = System.currentTimeMillis()
+        if (db.endSos(me.id, now)) sendMessage(Db.ALL, Message.SOSOK, SOSOK_TEXT, null, time = now)
+    }
 
     /** Chiffrement et écriture des fichiers hors du fil de l'interface (une vidéo de 4 Mo gèlerait l'écran). */
-    private fun sendMessage(chat: String, kind: String, body: String, blob: ByteArray?, flags: Int = 0, ttl: Int = Frame.DEFAULT_TTL) {
-        scope.launch { try { sendMessageNow(chat, kind, body, blob, flags, ttl) } catch (e: Exception) { Log.e(tag, "envoi", e); event("Envoi impossible : ${e.message}") } }
+    private fun sendMessage(chat: String, kind: String, body: String, blob: ByteArray?, flags: Int = 0, ttl: Int = Frame.DEFAULT_TTL, time: Long = System.currentTimeMillis()) {
+        scope.launch { try { sendMessageNow(chat, kind, body, blob, flags, ttl, time) } catch (e: Exception) { Log.e(tag, "envoi", e); event("Envoi impossible : ${e.message}") } }
     }
 
     /** Rend faux si le message n'a pas pu être fabriqué (contact inconnu). « time » = l'heure signée dans le message. */
@@ -282,7 +289,7 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
         val frame: Frame? = when {
             chat == Db.ALL -> {
                 val sig = Crypto.sign(me.sigPriv, fid + inner)
-                Frame(if (kind == Message.SOS) Frame.SOS else Frame.PUBLIC, ttl, 0, flags, fid, core.myIdBytes(), Frame.BROADCAST, inner + sig)
+                Frame(if (kind == Message.SOS || kind == Message.SOSOK) Frame.SOS else Frame.PUBLIC, ttl, 0, flags, fid, core.myIdBytes(), Frame.BROADCAST, inner + sig)
             }
             group != null -> {
                 val g = group
@@ -563,7 +570,7 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
                 val blob = m.file?.let { java.io.File(it).takeIf { f -> f.exists() }?.readBytes() }
                 val lost = m.kind in setOf(Message.PHOTO, Message.VOICE, Message.VIDEO) && blob == null
                 if (m.kind == Message.WIZZ || lost || db.contact(m.chat) == null) { db.removeOutbox(o.fid); db.setStatus(m.mid, Message.FAILED); continue }
-                if (m.kind == Message.VIDEO) sendMessageNow(m.chat, m.kind, m.body, blob, Frame.FLAG_WIFI_ONLY, 1) else sendMessageNow(m.chat, m.kind, m.body, blob, 0, Frame.DEFAULT_TTL)
+                if (m.kind == Message.VIDEO) sendMessageNow(m.chat, m.kind, m.body, blob, Frame.FLAG_WIFI_ONLY, Frame.DEFAULT_TTL) else sendMessageNow(m.chat, m.kind, m.body, blob, 0, Frame.DEFAULT_TTL)
                 // L'ancien n'est retiré qu'une fois le nouveau enregistré.
                 db.removeOutbox(o.fid); db.deleteMessage(m.mid)
             } catch (e: Exception) { Log.e(tag, "refonte ${m.mid}", e); db.removeOutbox(o.fid); db.setStatus(m.mid, Message.FAILED) }
@@ -592,7 +599,7 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
                 val blob = m.file?.let { java.io.File(it).takeIf { f -> f.exists() }?.readBytes() }
                 if (m.chat != Db.ALL && db.group(m.chat) == null && db.contact(m.chat) == null) { event("Renvoi impossible : ce contact n'existe plus"); return@launch }
                 if (m.kind in setOf(Message.PHOTO, Message.VOICE, Message.VIDEO) && blob == null) { event("Renvoi impossible : le fichier n'est plus sur ce téléphone"); return@launch }
-                if (m.kind == Message.VIDEO) sendMessageNow(m.chat, m.kind, m.body, blob, Frame.FLAG_WIFI_ONLY, 1)
+                if (m.kind == Message.VIDEO) sendMessageNow(m.chat, m.kind, m.body, blob, Frame.FLAG_WIFI_ONLY, Frame.DEFAULT_TTL)
                 else sendMessageNow(m.chat, m.kind, m.body, blob, 0, Frame.DEFAULT_TTL)
                 db.deleteMessage(mid)
             } catch (e: Exception) { Log.e(tag, "renvoi", e); event("Renvoi impossible : ${e.message}") }
@@ -879,6 +886,8 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
         // « Tout le monde » : tout le monde voit tout, sans limite de temps (les retardataires reçoivent ce qui attend chez les voisins).
         if (kind == Message.SOS) {
             store(f, Db.ALL, from, name, inn, Message.SOS)
+            // Son « Je vais bien » est arrivé avant le SOS : ni alerte ni sirène, le SOS s'affiche « terminé ».
+            if (inn.json.optLong("t") <= db.sosEnded(from)) return
             val o = Db.jsonObj(inn.json.optString("b"))
             // Sa propre notification (une par personne) : un message de « Tout le monde » ne la remplace pas, et elle ouvre quand même « Tout le monde ».
             val nid = "sos:$from".hashCode(); sosNotifs.add(nid)
@@ -887,7 +896,14 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
             val fresh = age < SOS_SIREN_MS
             notify("🆘 SOS de $name" + ageLabel(age), o.optString("t", "Besoin d'aide !"), Db.ALL, fresh, id = nid)
             if (fresh) siren(from)
-        } else store(f, Db.ALL, from, name, inn, kind)
+        } else {
+            // (Heure ramenée à maintenant : une horloge en avance ne doit pas faire taire un prochain SOS.)
+            if (kind == Message.SOSOK && db.endSos(from, inn.json.optLong("t").coerceAtMost(System.currentTimeMillis()))) {
+                if (sirenFrom == from) stopSiren()
+                try { NotificationManagerCompat.from(ctx).cancel("sos:$from".hashCode()) } catch (_: Exception) {}
+            }
+            store(f, Db.ALL, from, name, inn, kind)
+        }
     }
 
     private fun onAck(f: Frame) {

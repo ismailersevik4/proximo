@@ -74,7 +74,7 @@ private fun fileEmoji(f: ChatFile): String = when {
     f.item.isApk -> "📲"; f.item.ext in setOf("zip", "rar", "7z", "gz", "tar") -> "📦"; f.item.ext in setOf("doc", "docx", "odt", "txt", "rtf") -> "📝"; f.item.ext in setOf("xls", "xlsx", "ods", "csv") -> "📊"; else -> "📄"
 }
 
-private class FileInfo(val f: ChatFile?, val local: fr.proximo.app.library.LibLocal?, val near: Int, val group: Boolean)
+private class FileInfo(val f: ChatFile?, val local: fr.proximo.app.library.LibLocal?, val near: Int, val group: Boolean, val handed: Int)
 
 /** Contenu de la bulle d'un message avec fichier joint. */
 @OptIn(ExperimentalFoundationApi::class)
@@ -84,7 +84,7 @@ fun FileContent(m: Message, onPlay: (String) -> Unit, onLong: () -> Unit) {
     val scope = rememberCoroutineScope()
     val svc by serviceState()
     val lib = svc?.library
-    fun load(l: fr.proximo.app.library.Library): FileInfo { val f = l.chatFile(m.mid); return FileInfo(f, f?.let { l.db.local(it.cid) }, f?.let { l.near(it.cid) } ?: 0, Db.get(ctx).let { d -> d.contact(m.chat) == null && d.group(m.chat) != null }) }
+    fun load(l: fr.proximo.app.library.Library): FileInfo { val f = l.chatFile(m.mid); return FileInfo(f, f?.let { l.db.local(it.cid) }, f?.let { l.near(it.cid) } ?: 0, Db.get(ctx).let { d -> d.contact(m.chat) == null && d.group(m.chat) != null }, f?.let { l.carrier.handed(it.cid) } ?: 0) }
     // Lue tout de suite une première fois (trois petites lectures) : la bulle a sa vraie taille dès le départ et la liste ne saute pas.
     val first = remember(lib, m.mid) { lib?.let { try { load(it) } catch (e: Exception) { null } } }
     val now by libState<FileInfo?>(null) { l -> load(l) }
@@ -139,7 +139,7 @@ fun FileContent(m: Message, onPlay: (String) -> Unit, onLong: () -> Unit) {
         }
         when {
             ready && f.mine -> if (!f.inline) Text(
-                when { f.got.isEmpty() -> "Il partira dès que ${if (x.group) "un membre sera" else "vous serez"} à portée"; x.group -> "Récupéré par ${f.got.size} membre(s) ✓"; else -> "Récupéré ✓" },
+                when { f.got.isEmpty() -> if (x.handed > 0) "Confié à ${x.handed} porteur${if (x.handed > 1) "s" else ""}, en route" else "Il partira dès que ${if (x.group) "un membre" else "ton contact"} ou un porteur sera à portée en Wi-Fi"; x.group -> "Récupéré par ${f.got.size} membre(s) ✓"; else -> "Récupéré ✓" },
                 color = if (f.got.isEmpty()) Px.Warn else Px.AccentSoft, fontSize = 12.sp,
             )
             ready -> Row {
@@ -155,7 +155,7 @@ fun FileContent(m: Message, onPlay: (String) -> Unit, onLong: () -> Unit) {
             }
             else -> {
                 TextButton(onClick = { get() }) { Text(if (local != null) "Reprendre (${local.count() * 100 / maxOf(1, local.pieces)} %)" else "Récupérer (${ChatFile.sizeLabel(f.size)})") }
-                if (near == 0) Text("Pas à portée : ça commencera dès que quelqu'un qui l'a sera près de toi", color = Px.Muted, fontSize = 11.sp)
+                if (near == 0) Text("Pas à portée : ça commencera dès que quelqu'un qui l'a, ou qui le porte, sera près de toi", color = Px.Muted, fontSize = 11.sp)
             }
         }
     }

@@ -95,3 +95,18 @@ fun PollView(question: String, options: List<String>, reactions: List<String>, m
     }
     Text(if (total == 0) "Touche une réponse pour voter" else "$total voix · " + if (mine in Messenger.POLL_KEYS) "tu peux changer ton vote" else "touche une réponse pour voter", color = Color.White.copy(alpha = 0.7f), fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp))
 }
+
+/** « Je vais bien » : termine mon SOS partout où il arrive, après confirmation. */
+@Composable
+fun SosOkButton() {
+    val svc by serviceState()
+    var ask by remember { mutableStateOf(false) }
+    TextButton(onClick = { ask = true }) { Text("✅ Je vais bien", color = Px.Ok, fontWeight = FontWeight.Bold) }
+    if (ask) AlertDialog(
+        onDismissRequest = { ask = false }, containerColor = Px.Card,
+        title = { Text("Terminer ton SOS ?", color = Color.White) },
+        text = { Text("Tous ceux qui ont reçu ton SOS verront « SOS terminé », et la sirène ne sonnera plus. Appuie seulement si tu n'as plus besoin d'aide.", color = Px.Muted) },
+        confirmButton = { TextButton(onClick = { ask = false; svc?.messenger?.let { it.endSos(); it.event("SOS terminé : la nouvelle part vers tout le monde") } }) { Text("Oui, je vais bien") } },
+        dismissButton = { TextButton(onClick = { ask = false }) { Text("Non", color = Px.Muted) } },
+    )
+}

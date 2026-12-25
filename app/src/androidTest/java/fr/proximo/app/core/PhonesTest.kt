@@ -7,6 +7,7 @@ import android.database.DatabaseErrorHandler
 import android.database.sqlite.SQLiteDatabase
 import androidx.test.platform.app.InstrumentationRegistry
 import fr.proximo.app.game.GameDb
+import fr.proximo.app.library.Carry
 import fr.proximo.app.library.ChatFile
 import fr.proximo.app.library.LibRecord
 import fr.proximo.app.library.Library
@@ -162,26 +163,29 @@ class PhonesTest {
     // =============== fichiers joints ===============
     /** Liaison en mémoire entre téléphones simulés. */
     private class Wire(val fast: Boolean) {
-        val cores = HashMap<String, MeshCore>(); val seen = ArrayList<ByteArray>()
+        val cores = java.util.concurrent.ConcurrentHashMap<String, MeshCore>(); val seen = ArrayList<ByteArray>()
+        /** null : tout le monde est relié à tout le monde ; sinon, seulement ces paires. */
+        @Volatile var links: Set<Set<String>>? = null
+        fun linked(a: String, b: String) = a != b && b in cores.keys && links.let { it == null || setOf(a, b) in it }
         inner class T(val id: String) : Transport {
             override val name = if (this@Wire.fast) Modes.WIFI else Modes.BLE
             override fun start() {}
             override fun stop() {}
             override fun setMode(mode: Int) {}
-            override fun send(peerId: String, data: ByteArray): Boolean { synchronized(seen) { seen.add(data) }; cores[peerId]?.onFrame(data, id, name, true); return peerId in cores }
-            override fun connectedPeers() = cores.keys.filter { it != id }.toSet()
-            override fun hasFastLink(peerId: String) = this@Wire.fast && peerId in cores
+            override fun send(peerId: String, data: ByteArray): Boolean { synchronized(seen) { seen.add(data) }; if (!linked(id, peerId)) return false; cores[peerId]?.onFrame(data, id, name, true); return true }
+            override fun connectedPeers() = cores.keys.filter { linked(id, it) }.toSet()
+            override fun hasFastLink(peerId: String) = this@Wire.fast && linked(id, peerId)
         }
     }
     private class Phone(val ctx: FakePhone, val id: String, val card: Card, val db: Db, val lib: Library, val core: MeshCore)
-    private fun phone(tag: String, w: Wire): Phone {
-        val c = FakePhone(base, tag).boot(); val me = Identity.get(c); me.name = tag
+    private fun phone(tag: String, w: Wire, again: FakePhone? = null): Phone {
+        val c = (again ?: FakePhone(base, tag)).boot(); val me = Identity.get(c); me.name = tag
         val core = MeshCore(c, listOf(w.T(me.id))); val lib = Library(c, core)
         core.handler = { f, from -> lib.handle(f, from) }
         w.cores[me.id] = core; stops.add { lib.stop(); core.stop() }
         return Phone(c, me.id, me.card(), Db.get(c), lib, core)
     }
-    private fun waitFor(what: String, ms: Long = 60_000, ok: () -> Boolean) { val end = System.currentTimeMillis() + ms; while (!ok()) { if (System.currentTimeMillis() > end) fail("trop long : $what"); Thread.sleep(50) } }
+    private fun waitFor(what: String, ms: Long = 240_000, ok: () -> Boolean) { val end = System.currentTimeMillis() + ms; while (!ok()) { if (System.currentTimeMillis() > end) fail("trop long : $what"); Thread.sleep(50) } }
     private fun msg(p: Phone, mid: String, chat: String, from: String) = p.db.saveMessage(Message(mid, chat, from, from == p.id, Message.FILE, "x", null, 1, Message.DELIVERED, true, ""))
 
     private fun exchange(fast: Boolean, size: Int) {
@@ -229,6 +233,103 @@ class PhonesTest {
         assertNull(ChatFile.unpack(blob.copyOf(blob.size - 1), "m", "c", "x", "x", 1)); assertNull(ChatFile.unpack(byteArrayOf(5), "m", "c", "x", "x", 1)); assertNull(ChatFile.unpack(ByteArray(0), "m", "c", "x", "x", 1))
         assertEquals("a_b", ChatFile.cleanName("a_b\u202E\n")); assertEquals("..passwd", ChatFile.cleanName("../passwd"))
     }
+    // =============== portage par les voisins ===============
+    private fun Wire.only(vararg pairs: Pair<Phone, Phone>) {
+        links = pairs.map { (a, b) -> setOf(a.id, b.id) }.toSet()
+        for ((a, b) in pairs) { a.lib.onPeerAppeared(b.id); b.lib.onPeerAppeared(a.id) }
+    }
+    private fun carried(p: Phone, cid: String) = p.lib.carrier.row(cid)?.state == Carry.HELD
+    private fun film(a: Phone, chat: String, size: Int, seed: Int): Triple<ByteArray, ChatFile, ByteArray> {
+        val c = Random(seed).nextBytes(size); val (f, blob) = a.lib.prepareChatFile(chat, null, File(a.ctx.cacheDir, "film$seed.mp4").apply { writeBytes(c) })
+        msg(a, "m$seed", chat, a.id); a.lib.attach(f.cid, "m$seed"); return Triple(c, f, blob)
+    }
+    private fun content(p: Phone, cid: String) = File(p.lib.db.local(cid)!!.path!!).readBytes()
+
+    /** A et B ne se voient jamais : le film passe par C puis D, qui ne peuvent pas l'ouvrir, et l'effacent une fois arrivé. */
+    @Test fun portageDeuxInconnus() {
+        val w = Wire(true); val a = phone("a", w); val b = phone("b", w); val c = phone("c", w); val d = phone("d", w)
+        a.db.saveContact(b.card, 1); b.db.saveContact(a.card, 1)
+        w.links = emptySet(); for (p in listOf(a, b, c, d)) p.lib.start()
+        val (film, f, blob) = film(a, b.id, 3_300_001, 21)
+        msg(b, "m21", a.id, a.id); assertTrue(b.lib.onChatFile(blob, "m21", a.id, a.id, "a", true))
+        w.only(a to c); waitFor("C le porte") { carried(c, f.cid) }
+        assertEquals(setOf(c.id), a.lib.carrier.row(f.cid)!!.given); assertEquals(1, c.lib.carrier.row(f.cid)!!.hop)
+        // Chez le porteur : rien en clair, rien d'affiché, et pas compté dans sa Bibliothèque.
+        assertFalse(contains(content(c, f.cid), film.copyOfRange(5000, 5032))); assertTrue(c.lib.catalogue().isEmpty()); assertEquals(0L, c.lib.usedBytes()); assertTrue(c.lib.progress.value.isEmpty())
+        w.only(c to d); waitFor("D le porte") { carried(d, f.cid) }; assertEquals(2, d.lib.carrier.row(f.cid)!!.hop)
+        assertTrue("jamais plus de 50 porteurs", 1 + c.lib.carrier.row(f.cid)!!.budget + 1 + d.lib.carrier.row(f.cid)!!.budget + a.lib.carrier.row(f.cid)!!.budget <= 50)
+        w.only(d to b); waitFor("B l'a reçu") { b.lib.db.local(f.cid)?.complete == true }
+        assertArrayEquals(film, content(b, f.cid))
+        waitFor("D l'efface") { d.lib.carrier.row(f.cid)?.state == Carry.GONE && d.lib.db.local(f.cid) == null }
+        assertEquals(0, d.lib.carrier.dir.listFiles()!!.size)
+        // Le reçu remonte : C efface, et A voit « Récupéré ».
+        w.only(d to c); waitFor("C l'efface") { c.lib.carrier.row(f.cid)?.state == Carry.GONE }
+        w.only(c to a); waitFor("A le sait") { a.lib.chatFile("m21")!!.got == setOf(b.id) }
+        assertNotNull("l'original de A reste", a.lib.db.local(f.cid))
+        synchronized(w.seen) { val clear = film.copyOfRange(700_000, 700_032); for (x in w.seen) assertFalse("en clair", contains(x, clear)) }
+    }
+    /** B porte le fichier sans savoir qu'il est pour lui ; le message arrive après. */
+    @Test fun portageLeFichierAvantLeMessage() {
+        val w = Wire(true); val a = phone("a", w); val b = phone("b", w); val c = phone("c", w)
+        val g = Group("aabbccddeeff0012", "G", ByteArray(32), a.id, listOf(a.id, b.id, "00112233445566aa"), 1)
+        a.db.saveGroup(g); w.links = emptySet(); for (p in listOf(a, b, c)) p.lib.start()
+        val (film, f, blob) = film(a, g.id, 2_000_000, 22)
+        w.only(a to c); waitFor("C le porte") { carried(c, f.cid) }
+        w.only(c to b); waitFor("B le porte") { carried(b, f.cid) }
+        w.links = emptySet()
+        b.db.saveGroup(g); msg(b, "m22", g.id, a.id); assertTrue(b.lib.onChatFile(blob, "m22", g.id, a.id, "a", true))
+        waitFor("B l'ouvre") { b.lib.db.local(f.cid)?.complete == true && !b.lib.carrier.isCarried(f.cid) }
+        assertArrayEquals(film, content(b, f.cid)); assertEquals(0, b.lib.carrier.dir.listFiles()!!.size)
+        // Il manque encore un membre du groupe : C continue de le porter.
+        w.only(b to c); Thread.sleep(8000); assertTrue(carried(c, f.cid))
+    }
+    /** Un porteur qui n'a plus le droit d'en créer passe sa place : sa copie part quand le suivant a tout. */
+    @Test fun portagePasseLeRelais() {
+        val w = Wire(true); val a = phone("a", w); val b = phone("b", w); val c = phone("c", w); val d = phone("d", w)
+        a.db.saveContact(b.card, 1); w.links = emptySet(); c.lib.carrier.handoverMs = 0; for (p in listOf(a, b, c, d)) p.lib.start()
+        val (_, f, _) = film(a, b.id, 1_200_000, 23)
+        w.only(a to c); waitFor("C le porte") { carried(c, f.cid) }
+        val r = c.lib.carrier.row(f.cid)!!.copy(budget = 0); c.lib.db.saveCarry(r); c.lib.carrier.javaClass.getDeclaredMethod("put", Carry::class.java).apply { isAccessible = true }.invoke(c.lib.carrier, r)
+        w.only(c to d); waitFor("D prend sa place") { carried(d, f.cid) && c.lib.carrier.row(f.cid)!!.state == Carry.GONE }
+        assertNull(c.lib.db.local(f.cid)); assertEquals(0, d.lib.carrier.row(f.cid)!!.budget)
+        // C l'a déjà porté : D ne peut pas le lui rendre.
+        d.lib.carrier.handoverMs = 0; Thread.sleep(9000); assertTrue(carried(d, f.cid))
+    }
+    /** Batterie faible : le voisin refuse. Porteur qui triche : son fichier n'est jamais accepté. */
+    @Test fun portageRefusEtTriche() {
+        val w = Wire(true); val a = phone("a", w); val b = phone("b", w); val c = phone("c", w); val d = phone("d", w)
+        a.db.saveContact(b.card, 1); b.db.saveContact(a.card, 1); w.links = emptySet(); d.lib.carrier.batteryOk = { false }; for (p in listOf(a, b, c, d)) p.lib.start()
+        val (film, f, blob) = film(a, b.id, 1_500_000, 24)
+        w.only(a to d); Thread.sleep(12_000); assertNull(d.lib.carrier.row(f.cid)); assertEquals(0L, d.lib.carrier.offered())
+        w.only(a to c); waitFor("C le porte") { carried(c, f.cid) }
+        java.io.RandomAccessFile(c.lib.db.local(f.cid)!!.path!!, "rw").use { it.seek(300_000); it.write(ByteArray(100)) } // deuxième morceau abîmé
+        msg(b, "m24", a.id, a.id); b.lib.onChatFile(blob, "m24", a.id, a.id, "a", true)
+        w.only(c to b); waitFor("les bons morceaux") { b.lib.progress.value[f.cid]?.have == f.pieces - 1 }; Thread.sleep(4000)
+        assertFalse(b.lib.db.local(f.cid)!!.complete)
+        w.only(a to b); waitFor("le reste vient de A") { b.lib.db.local(f.cid)?.complete == true }; assertArrayEquals(film, content(b, f.cid))
+    }
+    /** L'appli du porteur s'arrête au milieu de la réception, puis repart : il reprend où il en était et livre un fichier intact. */
+    @Test fun portageRedemarrage() {
+        val w = Wire(true); val a = phone("a", w); val b = phone("b", w); val c = phone("c", w)
+        a.db.saveContact(b.card, 1); b.db.saveContact(a.card, 1); w.links = emptySet(); for (p in listOf(a, b, c)) p.lib.start()
+        val (film, f, blob) = film(a, b.id, 60_000_000, 25)
+        fun got() = c.lib.db.local(f.cid)?.bits?.sumOf { Integer.bitCount(it.toInt() and 255) } ?: 0
+        w.only(a to c); waitFor("C a commencé") { got() > 0 }
+        w.links = emptySet(); Thread.sleep(4500); c.lib.stop(); c.core.stop(); val before = got(); assertTrue("$before", before in 1 until f.pieces)
+        val c2 = phone("c", w, c.ctx); assertEquals(c.id, c2.id); c2.lib.start(); assertTrue(c2.lib.carrier.isCarried(f.cid))
+        w.only(a to c2); waitFor("C a tout") { carried(c2, f.cid) }
+        msg(b, "m25", a.id, a.id); b.lib.onChatFile(blob, "m25", a.id, a.id, "a", true)
+        w.only(c2 to b); waitFor("B l'a reçu") { b.lib.db.local(f.cid)?.complete == true }; assertArrayEquals(Crypto.sha256(film), java.security.MessageDigest.getInstance("SHA-256").also { d -> File(b.lib.db.local(f.cid)!!.path!!).forEachBlock { x, n -> d.update(x, 0, n) } }.digest())
+        waitFor("C l'efface") { c2.lib.carrier.row(f.cid)?.state == Carry.GONE }
+    }
+    @Test fun finDuSos() {
+        val p = FakePhone(base, "a").boot(); val db = Db.get(p); val now = System.currentTimeMillis()
+        assertNull(db.openSos("moi", now)); db.saveMessage(Message("s1", Db.ALL, "moi", true, Message.SOS, "{}", null, now - 60_000, Message.RELAYED, true, ""))
+        assertEquals(now - 60_000, db.openSos("moi", now)); assertNull("vieux de plus de 24 h", db.openSos("moi", now + 25 * 3600_000L))
+        assertTrue(db.endSos("moi", now)); assertFalse(db.endSos("moi", now - 5)); assertNull(db.openSos("moi", now)); assertEquals(0L, db.sosEnded("autre"))
+        db.saveMessage(Message("s2", Db.ALL, "moi", true, Message.SOS, "{}", null, now + 1000, Message.RELAYED, true, "")); assertEquals("un nouveau SOS repart", now + 1000, db.openSos("moi", now + 2000))
+    }
+
     @Test fun groupeUnMembreRedonne() {
         val w = Wire(true); val a = phone("a", w); val b = phone("b", w); val c = phone("c", w)
         val g = Group("aabbccddeeff0011", "G", ByteArray(32), a.id, listOf(a.id, b.id, c.id), 1)

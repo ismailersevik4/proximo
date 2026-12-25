@@ -41,7 +41,7 @@ data class LibLocal(
 }
 
 /** Base à part de la Bibliothèque (library.db) : la messagerie et sa base ne changent pas. */
-class LibraryDb private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 3) {
+class LibraryDb private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 4) {
     val changes = MutableStateFlow(0L)
     fun bump() { changes.update { it + 1 } }
     /** Change seulement quand les fiches changent (pas à chaque fichier reçu) : les caches du catalogue s'appuient dessus. */
@@ -54,11 +54,33 @@ class LibraryDb private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "libra
         db.execSQL("CREATE INDEX idx_rec_kind ON records(kind, subject)")
         db.execSQL("CREATE TABLE local(cid TEXT PRIMARY KEY, path TEXT, uri TEXT, size INTEGER, pieces INTEGER, bits BLOB, complete INTEGER, added INTEGER, paused INTEGER DEFAULT 0)")
         db.execSQL("CREATE TABLE follows(author TEXT PRIMARY KEY, t INTEGER)")
-        db.execSQL(CHATFILES)
+        db.execSQL(CHATFILES); db.execSQL(CARRY); db.execSQL(RECEIPTS)
     }
     override fun onUpgrade(db: SQLiteDatabase, o: Int, n: Int) {
         if (o < 2) db.execSQL("CREATE TABLE IF NOT EXISTS follows(author TEXT PRIMARY KEY, t INTEGER)")
         if (o < 3) db.execSQL(CHATFILES)
+        if (o < 4) { db.execSQL(CARRY); db.execSQL(RECEIPTS) }
+    }
+
+    // ---------- fichiers portés pour les autres ----------
+    fun carries(): List<Carry> = q("SELECT cid, size, psize, root, lroot, dones, hop, budget, until, since, state, given, moveto FROM carry") { c ->
+        fun set(i: Int) = (c.getString(i) ?: "").split(',').filter { it.isNotEmpty() }
+        Carry(c.getString(0), c.getLong(1), c.getInt(2), c.getString(3), c.getString(4), set(5), c.getInt(6), c.getInt(7), c.getLong(8), c.getLong(9), c.getInt(10), set(11).toSet(), c.getString(12) ?: "")
+    }
+    fun saveCarry(c: Carry) {
+        val cv = ContentValues().apply {
+            put("cid", c.cid); put("size", c.size); put("psize", c.pieceSize); put("root", c.root); put("lroot", c.lroot); put("dones", c.dones.joinToString(",")); put("hop", c.hop); put("budget", c.budget)
+            put("until", c.until); put("since", c.since); put("state", c.state); put("given", c.given.joinToString(",")); put("moveto", c.moveTo)
+        }
+        writableDatabase.insertWithOnConflict("carry", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+    fun removeCarry(cid: String) { writableDatabase.delete("carry", "cid=?", arrayOf(cid)) }
+    /** Reçus connus, du plus récent au plus ancien (3 000 au plus, 10 jours). */
+    fun receipts(): List<Pair<String, ByteArray>> = q("SELECT cid, r FROM receipts ORDER BY t DESC") { it.getString(0) to it.getBlob(1) }
+    fun saveReceipt(cid: String, r: ByteArray) {
+        val now = System.currentTimeMillis()
+        writableDatabase.execSQL("INSERT INTO receipts VALUES(?,?,?)", arrayOf<Any>(cid, r, now))
+        writableDatabase.execSQL("DELETE FROM receipts WHERE t<? OR rowid NOT IN (SELECT rowid FROM receipts ORDER BY t DESC LIMIT 3000)", arrayOf<Any>(now - 10L * 24 * 3600_000))
     }
 
     // ---------- fichiers joints aux discussions ----------
@@ -139,6 +161,8 @@ class LibraryDb private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "libra
 
     companion object {
         const val MAX_RECORDS = 20_000
+        private const val CARRY = "CREATE TABLE IF NOT EXISTS carry(cid TEXT PRIMARY KEY, size INTEGER, psize INTEGER, root TEXT, lroot TEXT, dones TEXT, hop INTEGER, budget INTEGER, until INTEGER, since INTEGER, state INTEGER, given TEXT, moveto TEXT)"
+        private const val RECEIPTS = "CREATE TABLE IF NOT EXISTS receipts(cid TEXT, r BLOB, t INTEGER)"
         private const val CHATFILES = "CREATE TABLE IF NOT EXISTS chatfiles(cid TEXT PRIMARY KEY, mid TEXT, chat TEXT, mine INTEGER, name TEXT, mime TEXT, size INTEGER, psize INTEGER, pieces INTEGER, ckey TEXT, secs INTEGER, thumb BLOB, inl INTEGER, author TEXT, aname TEXT, added INTEGER, got TEXT)"
         @Volatile private var inst: LibraryDb? = null
         fun get(ctx: Context): LibraryDb = inst ?: synchronized(this) { inst ?: LibraryDb(ctx.applicationContext).also { inst = it } }

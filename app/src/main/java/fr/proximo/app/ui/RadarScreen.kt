@@ -88,6 +88,11 @@ fun RadarScreen(onOpenChat: (String) -> Unit) {
                 Text(when (peers.size) { 0 -> "Personne à portée"; 1 -> "1 téléphone à portée"; else -> "${peers.size} téléphones à portée" }, color = Px.AccentSoft, fontSize = 13.sp)
             }
         }
+        val meId = remember { fr.proximo.app.core.Identity.get(ctx).id }
+        val mySos by dbState<Long?>(null) { it.openSos(meId, System.currentTimeMillis()) }
+        if (mySos != null) Row(Modifier.fillMaxWidth().padding(20.dp, 0.dp, 20.dp, 10.dp).background(Px.Danger.copy(alpha = 0.25f), RoundedCornerShape(14.dp)).padding(14.dp, 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Ton SOS circule encore", color = Color.White, fontSize = 14.sp, modifier = Modifier.weight(1f)); SosOkButton()
+        }
         Row(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val ble = status[Modes.BLE]; val wifi = status[Modes.WIFI]
             Chip(if (ble?.enabled == true) "Bluetooth ✓" else "Bluetooth ✗", ble?.enabled == true)

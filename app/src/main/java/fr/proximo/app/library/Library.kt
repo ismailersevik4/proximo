@@ -72,6 +72,8 @@ class Library(private val ctx: Context, private val core: MeshCore) {
 
     fun start() {
         scope.launch {
+            // Un fichier porté devenu le mien, dont l'ouverture a été coupée (appli fermée) : on la refait avant tout.
+            for (f in chatFiles.values) if (carrier.isCarried(f.cid)) try { settle(f, true) } catch (e: Exception) { Log.e(tag, "fichier porté", e) }
             try { sweepChatFiles(); applyModeration(); resumeDownloads(); retractOrphans() } catch (e: Exception) { Log.e(tag, "démarrage", e) }
             var n = 0
             while (true) {
@@ -79,6 +81,7 @@ class Library(private val ctx: Context, private val core: MeshCore) {
                 try { tickDownloads() } catch (e: Exception) { Log.e(tag, "réceptions", e) }
                 if (++n % 1500 == 0) try { quartier.purgeExpired(); db.purge(System.currentTimeMillis(), me.id) } catch (e: Exception) { Log.e(tag, "ménage", e) } // toutes les 10 min
                 if (n % 25 == 0) cleanAvailability()
+                if (n % 10 == 0) try { carrier.tick(core.connectedPeerIds()) } catch (e: Exception) { Log.e(tag, "portage", e) }
                 if (n % 25 == 0 && (sweptAt != msgDb.deletions || n % 1500 == 0)) try { sweepChatFiles() } catch (e: Exception) { Log.e(tag, "ménage des discussions", e) }
             }
         }
@@ -144,7 +147,7 @@ class Library(private val ctx: Context, private val core: MeshCore) {
     private fun itemsOf(cid: String): List<LibItem> { allItems(); return itemsByCid[cid] ?: emptyList() }
     /** Fiches dont un vrai morceau a prouvé qu'elles mentent sur la taille ou les morceaux (oubliées au redémarrage, puis reprouvées). */
     private val lying: MutableSet<String> = ConcurrentHashMap.newKeySet()
-    private fun pieceSizeFor(size: Long) = if (size <= 1_073_741_824L) 262_144 else 1_048_576
+    private fun pieceSizeFor(size: Long) = ChatFile.pieceSizeFor(size)
     /**
      * La fiche à suivre pour ce contenu : la plus ancienne, sans celles des auteurs bloqués.
      * Si des fiches ne sont pas d'accord sur la taille ou les morceaux (fausse fiche glissée par quelqu'un), on garde
@@ -152,6 +155,7 @@ class Library(private val ctx: Context, private val core: MeshCore) {
      */
     fun itemFor(cid: String): LibItem? {
         chatFiles[cid]?.let { return it.item }
+        carrier.row(cid)?.let { if (it.holding) return it.item }
         val m = mod()
         val l = itemsOf(cid).filter { !m.isBanned(it.author) && it.recordId !in lying }.sortedBy { it.time }
         val first = l.firstOrNull() ?: return null
@@ -169,6 +173,7 @@ class Library(private val ctx: Context, private val core: MeshCore) {
     @Synchronized private fun dropLying(cid: String, bad: LibItem) {
         fun same(i: LibItem) = i.size == bad.size && i.pieceSize == bad.pieceSize
         if (active[cid]?.item?.let { same(it) } == false) return // déjà reparti avec une autre fiche
+        if (carrier.isCarried(cid)) { carrier.drop(cid); return }
         if (isChat(cid)) { pause(cid); return } // fichier de discussion : une seule fiche, celle du message
         itemsOf(cid).filter { same(it) }.forEach { lying.add(it.recordId) }
         active.remove(cid)?.let { d -> synchronized(d) { db.saveBits(cid, d.bits); try { d.raf.close() } catch (_: Exception) {} } }
@@ -226,8 +231,8 @@ class Library(private val ctx: Context, private val core: MeshCore) {
         return if (l.complete) l.path?.let { File(it) } else null
     }
 
-    /** Place prise par les fichiers reçus (mes propres fichiers partagés ne comptent pas). */
-    fun usedBytes(): Long = db.locals().filter { !it.own }.sumOf { it.size }
+    /** Place prise par les fichiers reçus (mes propres fichiers partagés et ceux que je porte pour les autres ne comptent pas). */
+    fun usedBytes(): Long = db.locals().filter { !it.own && !carrier.isCarried(it.cid) }.sumOf { it.size }
     fun quotaBytes(): Long = settings.libraryQuotaGb.toLong() * 1_000_000_000L
 
     // =============== ajout d'un fichier ===============
@@ -247,7 +252,7 @@ class Library(private val ctx: Context, private val core: MeshCore) {
         if (size <= 0) size = try { ctx.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L } catch (e: Exception) { -1L }
         if (name == "fichier") uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }?.let { name = it }
         if (size <= 0) return "Fichier illisible"
-        if (size > MAX_FILE_BYTES) return "Fichier trop gros (8 Go au maximum)"
+        if (size > MAX_SANE) return "Fichier trop gros"
         if (forCid != null && size > SUB_MAX_BYTES) return "Fichier de sous-titres trop gros (2 Mo au maximum)"
         val mime = ctx.contentResolver.getType(uri) ?: "application/octet-stream"
         val p = pieceSizeFor(size)
@@ -334,7 +339,7 @@ class Library(private val ctx: Context, private val core: MeshCore) {
     fun chatFile(mid: String): ChatFile? = chatFiles.values.firstOrNull { it.mid == mid }
     private fun putChat(f: ChatFile) { db.saveChatFile(f); chatFiles[f.cid] = f }
     /** Chiffre (ou ouvre) un morceau d'un fichier de discussion ; un fichier de la Bibliothèque passe tel quel. */
-    private fun lock(cid: String, what: String, d: ByteArray): ByteArray = chatFiles[cid]?.let { Crypto.aesEncrypt(it.key, d, "$cid|$what".toByteArray()) } ?: d
+    private fun lock(cid: String, what: String, d: ByteArray): ByteArray = chatFiles[cid]?.let { Carry.seal(it.key, cid, what, d) } ?: d
     private fun unlock(cid: String, what: String, d: ByteArray): ByteArray? { val f = chatFiles[cid] ?: return d; return if (d.size < 28) null else Crypto.aesDecrypt(f.key, d, "$cid|$what".toByteArray()) }
     private fun inlineFile(f: ChatFile) = File(mediaDir, "${f.cid}.${f.item.ext}")
     private fun localOf(f: ChatFile, path: String?, uri: String?) = LibLocal(f.cid, path, uri, f.size, f.pieces, ByteArray(0), true, System.currentTimeMillis(), false)
@@ -353,7 +358,7 @@ class Library(private val ctx: Context, private val core: MeshCore) {
         } catch (_: Exception) {}
         if (size <= 0) size = try { ctx.contentResolver.openAssetFileDescriptor(src, "r")?.use { it.length } ?: -1L } catch (e: Exception) { -1L }
         if (size <= 0) bad("fichier vide ou illisible")
-        if (size > MAX_FILE_BYTES) bad("fichier trop gros (8 Go au maximum)")
+        if (size > MAX_SANE) bad("fichier trop gros")
         val clean = ChatFile.cleanName(name.ifBlank { uri?.lastPathSegment?.substringAfterLast('/') ?: "" })
         val mime = ChatFile.cleanMime(if (own != null) (if (own.name.endsWith(".gif")) "image/gif" else "video/mp4") else ctx.contentResolver.getType(src) ?: android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(clean.substringAfterLast('.', "").lowercase()))
         val thumb = try { Thumbs.make(ctx, src, mime) } catch (e: Throwable) { null }
@@ -403,11 +408,52 @@ class Library(private val ctx: Context, private val core: MeshCore) {
     fun onChatFile(blob: ByteArray, mid: String, chat: String, from: String, name: String, auto: Boolean): Boolean {
         val (f, data) = ChatFile.unpack(blob, mid, chat, from, name, System.currentTimeMillis()) ?: return false
         if (chatFiles.containsKey(f.cid)) return false
+        // Je le portais déjà sans le savoir : il était pour moi.
+        val carried = carrier.isCarried(f.cid)
+        if (carried) stopCarry(f.cid)
         if (data != null) { inlineFile(f).writeBytes(data); db.saveLocal(localOf(f, inlineFile(f).absolutePath, null)) }
         putChat(f)
-        if (data == null && auto && f.size <= ChatFile.AUTO_MAX) scope.launch { download(f.cid) }
+        val max = settings.autoGetMb
+        // Tout seul : jusqu'à la taille réglée, et seulement s'il reste ensuite 2 Go libres sur le téléphone.
+        val go = auto && (max < 0 || f.size <= max * 1_000_000L) && dir.usableSpace - pendingBytes() - f.size >= Carrier.KEEP_FREE
+        if (carried) scope.launch { settle(f, go) } else if (data == null && go) scope.launch { download(f.cid) }
         return true
     }
+    // ---------- portage des gros fichiers par les voisins ----------
+    val carrier: Carrier by lazy { Carrier(ctx, this, db, settings, scope) }
+    /** Octets encore à écrire pour les réceptions commencées. */
+    fun pendingBytes(): Long = active.values.sumOf { (it.item.pieces - it.have).toLong() * it.item.pieceSize }
+    fun peerHas(peer: String, cid: String) = avail[peer]?.complete?.contains(cid) == true
+    fun isMember(cid: String, peer: String) = chatFiles[cid]?.let { member(it, peer) } == true
+    /** Mes fichiers envoyés dans des discussions. */
+    fun outgoing(): List<ChatFile> = chatFiles.values.filter { it.mine && !it.inline && it.mid.isNotEmpty() }.sortedBy { it.size }
+    /** À qui ce fichier est destiné. */
+    fun targets(f: ChatFile): List<String> = if (msgDb.contact(f.chat) != null) listOf(f.chat) else msgDb.group(f.chat)?.members?.filter { it != me.id } ?: emptyList()
+    /** Destinataires qui ne l'ont pas encore. */
+    fun waiting(cid: String): List<String> = chatFiles[cid]?.let { f -> targets(f).filter { it !in f.got } } ?: emptyList()
+    fun hashes(cid: String): ByteArray? = File(dir, "$cid.hl").takeIf { it.exists() }?.readBytes()
+    fun plainPiece(cid: String, i: Int): ByteArray? { val l = db.local(cid) ?: return null; return readPiece(l, chatFiles[cid]?.item ?: return null, i) }
+    fun startCarry(c: Carry, path: String) {
+        val l = LibLocal(c.cid, path, null, c.cipherSize, c.pieces, ByteArray((c.pieces + 7) / 8), false, System.currentTimeMillis(), false)
+        db.saveLocal(l); resume(l, c.item)
+    }
+    fun stopCarry(cid: String) { active.remove(cid)?.let { d -> synchronized(d) { db.saveBits(cid, d.bits); try { d.raf.close() } catch (_: Exception) {} } } }
+    /** Ouvre le fichier que je portais et qui m'était destiné, puis termine sa réception s'il manque des morceaux. */
+    private fun settle(f: ChatFile, auto: Boolean) {
+        val part = File(dir, "${f.cid}.part")
+        val r = carrier.adopt(f, part)
+        if (r == null) { part.delete(); if (auto) download(f.cid); return }
+        File(dir, "${f.cid}.hl").writeBytes(r.second)
+        val l = LibLocal(f.cid, part.absolutePath, null, f.size, f.pieces, r.first, false, System.currentTimeMillis(), false)
+        db.saveLocal(l); resume(l, f.item)
+    }
+    /** Le reçu d'un destinataire prouve qu'il a mon fichier, même reçu par un porteur. */
+    fun onReceipt(cid: String, r: ByteArray) {
+        val f = chatFiles[cid]?.takeIf { it.mine } ?: return
+        for (m in targets(f)) if (m !in f.got && Carry.receipt(f.key, cid, m).contentEquals(r)) { putChat(f.copy(got = f.got + m)); return }
+    }
+    fun spreadReceipts(bin: ByteArray, except: String?) { scope.launch(gossipDispatcher) { for (p in core.connectedPeerIds()) if (p != except) send(p, JSONObject().put("c", "cdn"), bin) } }
+
     /** Combien de voisins reliés ont ce fichier (en entier ou en partie). */
     fun near(cid: String): Int = sourcesFor(cid).size
     /** Copie d'un fichier reçu vers un endroit choisi par l'utilisateur. */
@@ -427,7 +473,7 @@ class Library(private val ctx: Context, private val core: MeshCore) {
     private fun sweepChatFiles() {
         sweptAt = msgDb.deletions
         val now = System.currentTimeMillis()
-        for (f in chatFiles.values) if (now - f.added > 120_000 && (f.mid.isEmpty() || msgDb.message(f.mid) == null)) { remove(f.cid); chatFiles.remove(f.cid); db.removeChatFile(f.cid) }
+        for (f in chatFiles.values) if (now - f.added > 120_000 && (f.mid.isEmpty() || msgDb.message(f.mid) == null)) { carrier.forget(f.cid); remove(f.cid); chatFiles.remove(f.cid); db.removeChatFile(f.cid) }
         // Compte récupéré : les petits fichiers sont revenus avec les discussions, on les retrouve ici.
         for (f in chatFiles.values) if (f.inline && db.local(f.cid) == null && inlineFile(f).exists()) db.saveLocal(localOf(f, inlineFile(f).absolutePath, null))
     }
@@ -480,7 +526,7 @@ class Library(private val ctx: Context, private val core: MeshCore) {
     fun publish(r: LibRecord): Boolean { val ok = saveVersioned(r); if (ok) spread(listOf(r), except = null); return ok }
 
     /** Nombre de réceptions en cours. */
-    fun activeCount(): Int = active.size
+    fun activeCount(): Int = active.keys.count { !carrier.isCarried(it) }
 
     /** « Récupérer » : rend un message d'erreur, ou null si la réception commence. */
     fun download(cid: String): String? {
@@ -536,7 +582,7 @@ class Library(private val ctx: Context, private val core: MeshCore) {
             val raf = RandomAccessFile(f, "rw")
             if (raf.length() != item.size) raf.setLength(item.size)
             val bits = if (l.bits.size == (item.pieces + 7) / 8) l.bits.copyOf() else ByteArray((item.pieces + 7) / 8)
-            val hlFile = File(dir, "${l.cid}.hl")
+            val hlFile = if (carrier.isCarried(l.cid)) carrier.hashFile(l.cid) else File(dir, "${l.cid}.hl")
             val d = Dl(item, raf, bits, hlFile.takeIf { it.exists() }?.readBytes()?.takeIf { it.size == item.pieces * 32 })
             d.have = (0 until item.pieces).count { d.has(it) }
             active[l.cid] = d
@@ -550,14 +596,21 @@ class Library(private val ctx: Context, private val core: MeshCore) {
 
     /** Voisins reliés qui ont ce fichier (en entier ou en partie). */
     private fun sourcesFor(cid: String, linked: Set<String> = core.connectedPeerIds()): List<String> =
-        linked.filter { p -> avail[p]?.let { cid in it.complete || cid in it.partial } == true }
+        linked.filter { p -> avail[p]?.let { cid in it.complete || cid in it.partial } == true && (strikes["$p|$cid"] ?: 0) < 3 }
+    /** Morceaux faux donnés par un voisin pour un contenu : au troisième, on ne le lui demande plus. */
+    private val strikes = ConcurrentHashMap<String, Int>()
+    private fun strike(from: String, cid: String) { strikes.merge("$from|$cid", 1, Int::plus) }
 
     private fun tickDownloads() {
         if (active.isEmpty()) { if (progress.value.isNotEmpty()) progress.value = emptyMap(); return }
         val now = System.currentTimeMillis()
         val linked = core.connectedPeerIds()
         val prog = HashMap<String, LibProgress>()
-        for ((cid, d) in active) synchronized(d) {
+        // Mes réceptions d'abord ; ce que je porte pour les autres ensuite, les plus petits d'abord, et seulement si rien à moi n'attend le Wi-Fi.
+        var mineWaits = false
+        for ((cid, d) in active.entries.sortedBy { if (carrier.isCarried(it.key)) it.value.item.size else 0L }.map { it.key to it.value }) synchronized(d) {
+            val carried = carrier.isCarried(cid)
+            if (carried && active[cid] !== d) return@synchronized
             if (mod().isHidden(cid)) { active.remove(cid); try { d.raf.close() } catch (_: Exception) {}; return@synchronized }
             // Demandes restées sans réponse : on les reposera (à ce voisin ou à un autre).
             val it = d.inflight.entries.iterator()
@@ -566,12 +619,16 @@ class Library(private val ctx: Context, private val core: MeshCore) {
                 val wifi = core.hasWifiLink(pr.first)
                 if (i < 0 || pr.first !in linked || now - pr.second > (if (wifi) 25_000 else 150_000)) { it.remove(); dec(pr.first) }
             }
-            var sources = sourcesFor(cid, linked).filter { d.item.bleOk || core.hasWifiLink(it) }
+            if (carried) {
+                if (d.have >= d.item.pieces) { finish(cid, d); return@synchronized } // il manquait seulement la liste chiffrée
+                if (mineWaits || !carrier.powered()) return@synchronized
+            }
+            var sources = sourcesFor(cid, linked).filter { (d.item.bleOk && !carried) || core.hasWifiLink(it) }
             var note: String? = null
             if (sources.isEmpty()) note = if (sourcesFor(cid, linked).isNotEmpty()) "Le voisin qui l'a n'est relié qu'en Bluetooth : ce fichier est trop gros, il faut le Wi-Fi" else "En attente d'un voisin qui a ce fichier"
             // Personne en Wi-Fi alors qu'il reste plus de 1 Mo : on ouvre le Wi-Fi de secours avec un voisin qui a le fichier.
             val left = (d.item.pieces - d.have).toLong() * d.item.pieceSize
-            if (left > 1_000_000L) MeshService.instance?.p2p?.let { w ->
+            if (left > 1_000_000L || carried) MeshService.instance?.p2p?.let { w ->
                 val all = sourcesFor(cid, linked)
                 if (all.isNotEmpty() && all.none { core.hasWifiLink(it) }) {
                     val opening = w.openingWith
@@ -584,14 +641,15 @@ class Library(private val ctx: Context, private val core: MeshCore) {
                     if (note != null && opening == null && !d.item.bleOk) (w.whyNot(all.first())?.let { "Trop gros pour le Bluetooth, il faut le Wi-Fi : $it" } ?: all.firstNotNullOfOrNull { w.retryNote(it) })?.let { note = it }
                 }
             }
+            if (!carried && sources.isEmpty() && sourcesFor(cid, linked).isNotEmpty()) mineWaits = true
             // Liste des empreintes des morceaux : demandée une fois au premier voisin qui a le fichier.
             if (d.hl == null) {
                 if (sources.isNotEmpty() && now - d.lastHlAsk > 10_000) {
                     d.lastHlAsk = now
                     val src = sources.firstOrNull { avail[it]?.complete?.contains(cid) == true } ?: sources.first()
-                    send(src, JSONObject().put("c", "hl?").put("id", cid))
+                    send(src, JSONObject().put("c", if (carried) "chl?" else "hl?").put("id", cid))
                 }
-                prog[cid] = LibProgress(d.have, d.item.pieces, 0, sources.size, note ?: "Préparation…")
+                if (!carried) prog[cid] = LibProgress(d.have, d.item.pieces, 0, sources.size, note ?: "Préparation…")
                 return@synchronized
             }
             // Voisins qui n'ont qu'une partie : on leur demande leur carte des morceaux toutes les 20 s.
@@ -605,7 +663,8 @@ class Library(private val ctx: Context, private val core: MeshCore) {
             }
             if (now - d.windowStart > 2000) { d.rate = d.bytesWindow * 1000 / (now - d.windowStart); d.bytesWindow = 0; d.windowStart = now }
             if (now - d.lastSave > 3000) { d.lastSave = now; db.saveBits(cid, d.bits) }
-            prog[cid] = LibProgress(d.have, d.item.pieces, d.rate, sources.size, note)
+            if (!carried) prog[cid] = LibProgress(d.have, d.item.pieces, d.rate, sources.size, note)
+            else if (!carrier.listFile(cid).exists() && now - d.lastHlAsk > 10_000) sources.firstOrNull()?.let { d.lastHlAsk = now; send(it, JSONObject().put("c", "chl?").put("id", cid)) }
         }
         progress.value = prog
     }
@@ -613,6 +672,8 @@ class Library(private val ctx: Context, private val core: MeshCore) {
     /** Combien de morceaux on demande d'avance à ce voisin : un en Bluetooth ; en Wi-Fi, environ deux secondes de réception (12 Mo au plus). */
     private fun windowFor(d: Dl, s: String): Int = when {
         !core.hasWifiLink(s) -> 1
+        // Très gros fichier (morceaux de 4 Mo) : deux ou trois d'avance suffisent à remplir la liaison.
+        d.item.pieceSize > 2_000_000 -> if (core.bulkBudgetOf(s) <= 2_000_000) 1 else 3
         core.bulkBudgetOf(s) <= 2_000_000 -> 6
         else -> maxOf(6, ((d.rate * 2).coerceIn(4_000_000L, 12_000_000L) / d.item.pieceSize).toInt())
     }
@@ -643,7 +704,7 @@ class Library(private val ctx: Context, private val core: MeshCore) {
     private fun onPiece(cid: String, i: Int, wire: ByteArray, from: String) {
         val d = active[cid] ?: return
         var finished = false
-        val data = unlock(cid, i.toString(), wire) ?: return
+        val data = unlock(cid, i.toString(), wire) ?: run { strike(from, cid); synchronized(d) { d.inflight.remove(i)?.let { dec(it.first) } }; return }
         val sum = Crypto.sha256(data) // hors du verrou : deux morceaux peuvent être vérifiés en même temps
         synchronized(d) {
             val hl = d.hl ?: return
@@ -653,7 +714,7 @@ class Library(private val ctx: Context, private val core: MeshCore) {
             val ok = data.size == expected && hashOk
             d.inflight.remove(i)?.let { dec(it.first) }
             // Bonne empreinte mais pas la taille annoncée : c'est la fiche qui ment, pas le voisin.
-            if (!ok) { Log.w(tag, "morceau $i faux de $from"); if (hashOk) scope.launch { dropLying(cid, d.item) }; return }
+            if (!ok) { Log.w(tag, "morceau $i faux de $from"); if (!hashOk) strike(from, cid); if (hashOk) scope.launch { dropLying(cid, d.item) }; return }
             if (!active.containsKey(cid)) return // mis en pause ou supprimé pendant la vérification
             d.raf.seek(i.toLong() * d.item.pieceSize); d.raf.write(data)
             d.bits[i / 8] = (d.bits[i / 8].toInt() or (1 shl (i % 8))).toByte()
@@ -678,6 +739,13 @@ class Library(private val ctx: Context, private val core: MeshCore) {
     }
 
     private fun finish(cid: String, d: Dl) {
+        if (carrier.isCarried(cid)) {
+            if (!carrier.listFile(cid).exists()) return // demandée au prochain tour
+            synchronized(d) { if (active.remove(cid) == null) return; try { d.raf.close() } catch (_: Exception) {} }
+            db.local(cid)?.let { db.saveLocal(it.copy(complete = true, bits = ByteArray(0))) }
+            carrier.onComplete(cid); announceHaveSoon()
+            return
+        }
         synchronized(d) { try { d.raf.close() } catch (_: Exception) {} }
         active.remove(cid)
         val l = db.local(cid) ?: return
@@ -687,6 +755,7 @@ class Library(private val ctx: Context, private val core: MeshCore) {
         db.saveLocal(l.copy(path = final.absolutePath, complete = true, bits = ByteArray(0)))
         progress.value = progress.value - cid
         announceHaveSoon()
+        chatFiles[cid]?.let { if (!it.mine) carrier.arrived(it, me.id) }
         fr.proximo.app.mesh.MeshService.instance?.messenger?.event((if (isChat(cid)) "Fichier reçu : « ${d.item.title} »" else "Bibliothèque : « ${d.item.title} » est sur ton téléphone") + speed(d))
     }
 
@@ -786,6 +855,7 @@ class Library(private val ctx: Context, private val core: MeshCore) {
                 val now = System.currentTimeMillis()
                 if (now - (lastSummary[peerId] ?: 0L) > 180_000) { lastSummary[peerId] = now; sendSummary(peerId) }
                 sendHave(peerId)
+                carrier.recent().let { if (it.isNotEmpty()) send(peerId, JSONObject().put("c", "cdn"), it) }
             } catch (e: Exception) { Log.w(tag, "voisin $peerId", e) }
         }
     }
@@ -965,7 +1035,7 @@ class Library(private val ctx: Context, private val core: MeshCore) {
 
     // ---------- disponibilités ----------
     @Volatile private var haveQueued = false
-    private fun announceHaveSoon() {
+    fun announceHaveSoon() {
         if (haveQueued) return
         haveQueued = true
         scope.launch(gossipDispatcher) { delay(2000); haveQueued = false; for (p in core.connectedPeerIds()) try { sendHave(p) } catch (_: Exception) {} }
@@ -979,11 +1049,12 @@ class Library(private val ctx: Context, private val core: MeshCore) {
         }
         val bin = ByteArrayOutputStream((complete.size + partial.size) * 16)
         for (c in complete + partial) bin.write(Hex.dec(c))
-        send(peerId, JSONObject().put("c", "have").put("nc", complete.size), bin.toByteArray())
+        send(peerId, JSONObject().put("c", "have").put("nc", complete.size).put("cy", carrier.offered()), bin.toByteArray())
     }
     private fun onHave(peerId: String, nc: Int, bin: ByteArray) {
         val all = (0 until bin.size / 16).map { Hex.enc(bin.copyOfRange(it * 16, it * 16 + 16)) }
         avail[peerId] = Avail(all.take(nc).toHashSet(), all.drop(nc).toHashSet())
+        for (c in all.take(nc)) carrier.onPeerComplete(peerId, c)
         // Un membre annonce qu'il a en entier un fichier que j'ai envoyé : je le note (« Récupéré »).
         for (c in all.take(nc)) chatFiles[c]?.let { if (it.mine && peerId !in it.got && member(it, peerId)) putChat(it.copy(got = it.got + peerId)) }
         availTick.value++
@@ -991,7 +1062,9 @@ class Library(private val ctx: Context, private val core: MeshCore) {
 
     /** Puis-je donner ce contenu à ce voisin ? */
     private fun canServe(cid: String, peerId: String): Boolean {
-        chatFiles[cid]?.let { return !it.inline && it.mid.isNotEmpty() && member(it, peerId) }
+        chatFiles[cid]?.let { return !it.inline && it.mid.isNotEmpty() && (member(it, peerId) || carrier.givenTo(cid, peerId)) }
+        // Un fichier que je porte : ses morceaux sont chiffrés, je les donne à qui les demande (seul le destinataire pourra les ouvrir).
+        if (carrier.isCarried(cid)) return true
         val m = mod()
         if (m.isHidden(cid)) return false
         // Une fiche retirée par son auteur (ou repassée en privé) : je garde ma copie, mais je ne la redonne plus à personne.
@@ -1018,7 +1091,7 @@ class Library(private val ctx: Context, private val core: MeshCore) {
 
     // =============== trames ===============
     /** Charge utile : [longueur de l'en-tête sur 2 octets][en-tête JSON][données]. */
-    private fun send(peerId: String, head: JSONObject, bin: ByteArray = ByteArray(0), flags: Int = 0): Boolean {
+    fun send(peerId: String, head: JSONObject, bin: ByteArray = ByteArray(0), flags: Int = 0): Boolean {
         val h = head.toString().toByteArray()
         val payload = ByteArray(2 + h.size + bin.size)
         payload[0] = (h.size shr 8).toByte(); payload[1] = h.size.toByte()
@@ -1040,16 +1113,39 @@ class Library(private val ctx: Context, private val core: MeshCore) {
         when (head.optString("c")) {
             "sum" -> scope.launch(gossipDispatcher) { onSummary(from, head.optInt("k", 0), head.optInt("of", 1), bin) }
             "rec" -> scope.launch(gossipDispatcher) { onRecords(from, bin) }
-            "have" -> onHave(from, head.optInt("nc"), bin)
+            "have" -> { carrier.onRoom(from, head.optLong("cy")); onHave(from, head.optInt("nc"), bin) }
+            // Portage : proposition, réponse, empreintes des morceaux chiffrés, reçus des destinataires.
+            "cof" -> scope.launch(gossipDispatcher) { carrier.onOffer(from, head) }
+            "cok" -> scope.launch(gossipDispatcher) { carrier.onAccepted(from, id) }
+            "cno" -> carrier.onRefused(from, id, head.optString("why"))
+            "cdn" -> scope.launch(gossipDispatcher) { carrier.onReceipts(from, bin) }
+            "chl?" -> scope.launch(serveDispatcher) {
+                if (!LibRecords.HEX32.matches(id) || !canServe(id, from) || carrier.row(id) == null) return@launch
+                for ((c, file) in listOf("lhl" to carrier.listFile(id), "chl" to carrier.hashFile(id))) if (file.exists()) file.readBytes().let { send(from, JSONObject().put("c", c).put("id", id), it, if (it.size > 600_000) Frame.FLAG_WIFI_ONLY else 0) }
+            }
+            "chl", "lhl" -> {
+                val d = active[id] ?: return true
+                val c = carrier.row(id)?.takeIf { it.holding } ?: return true
+                val list = head.optString("c") == "lhl"
+                if (Hex.enc(Crypto.sha256(bin)) != (if (list) c.lroot else c.root)) { strike(from, id); return true }
+                synchronized(d) {
+                    val file = if (list) carrier.listFile(id) else carrier.hashFile(id)
+                    if (!file.exists()) file.writeBytes(bin)
+                    if (!list && d.hl == null) { if (bin.size == d.item.pieces * 32) d.hl = bin else scope.launch { carrier.drop(id) } }
+                }
+            }
             "hl?" -> scope.launch(serveDispatcher) {
                 if (!canServe(id, from)) return@launch
+                // Porteur : la liste des vrais morceaux, telle qu'il l'a reçue (chiffrée pour le destinataire).
+                if (!isChat(id) && carrier.isCarried(id)) { carrier.listFile(id).takeIf { it.exists() }?.readBytes()?.let { send(from, JSONObject().put("c", "hl").put("id", id), it, if (it.size > 600_000) Frame.FLAG_WIFI_ONLY else 0) }; return@launch }
                 val hl = File(dir, "$id.hl").takeIf { it.exists() }?.readBytes() ?: return@launch
                 send(from, JSONObject().put("c", "hl").put("id", id), lock(id, "hl", hl), if (hl.size > 600_000) Frame.FLAG_WIFI_ONLY else 0)
             }
             "hl" -> {
                 val d = active[id] ?: return true
                 var lie = false
-                val list = unlock(id, "hl", bin) ?: return true
+                if (carrier.isCarried(id)) return true
+                val list = unlock(id, "hl", bin) ?: run { strike(from, id); return true }
                 val good = list.isNotEmpty() && (chatFiles[id]?.let { ChatFile.idOf(it.key, list) } ?: Hex.enc(Crypto.sha256(list).copyOfRange(0, 16))) == id
                 synchronized(d) {
                     // L'identifiant du contenu est l'empreinte de cette liste : si elle colle, la liste est la vraie.
@@ -1151,7 +1247,8 @@ class Library(private val ctx: Context, private val core: MeshCore) {
     companion object {
         /** Au-delà, un fichier ne passe qu'en Wi-Fi direct (le Bluetooth serait beaucoup trop lent). */
         const val BLE_MAX_BYTES = 15_000_000L
-        const val MAX_FILE_BYTES = 8_000_000_000L
+        /** Pas une limite d'usage : au-delà (500 Go), la liste des empreintes ne tiendrait plus dans un seul envoi. */
+        const val MAX_SANE = 500_000_000_000L
         const val SUB_MAX_BYTES = 2_000_000L
         /** Taille d'une tranche de morceau en Bluetooth. */
         const val SLICE = 24_576

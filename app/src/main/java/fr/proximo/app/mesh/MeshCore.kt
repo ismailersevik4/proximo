@@ -440,9 +440,9 @@ class MeshCore(private val ctx: Context, private val transports: List<Transport>
         val refusedBig = HashSet<String>()
         if (wifiOnly.size > 2000) wifiOnly.clear()
         for (o in entries) try {
-            // Ce que je relaie pour d'autres : 14 jours (petits messages), 8 jours (photos, vocaux longs, petits fichiers), 24 h (vidéos) ; le mien 30 jours (purge).
+            // Ce que je relaie pour d'autres : 14 jours (petits messages), 8 jours (photos, vidéos, vocaux longs, petits fichiers) ; le mien 30 jours (purge).
             // (Ces délais s'appliquent aussi quand personne n'est à portée.)
-            val keep = when { o.size > 1_000_000 -> 24 * 3600_000L; o.size > Db.SMALL -> 8 * 24 * 3600_000L; else -> 14 * 24 * 3600_000L }
+            val keep = if (o.size > Db.SMALL) 8 * 24 * 3600_000L else 14 * 24 * 3600_000L
             if (!o.mine && now - o.created > keep) { db.removeOutbox(o.fid); continue }
             // Un test de liaison n'a de sens que tout de suite : il ne traîne pas dans les files d'attente.
             if (o.type == Frame.ECHO && now - o.created > 60_000) { db.removeOutbox(o.fid); continue }

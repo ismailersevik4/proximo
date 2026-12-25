@@ -152,6 +152,7 @@ private fun SwitchRow(title: String, desc: String, checked: Boolean, onChange: (
 /** Réglages de la Bibliothèque : place maximale des fichiers reçus et clé du super admin. */
 @Composable
 private fun LibrarySettings(settings: Settings, svc: MeshService?, importOpen: Boolean, setImport: (Boolean) -> Unit) {
+    settings.changes.collectAsState().value // lu ici : le choix touché se colore tout de suite
     val lib = svc?.library
     val used by libState(0L) { it.usedBytes() }
     val isAdmin by libState(false) { it.isAdmin }
@@ -166,6 +167,19 @@ private fun LibrarySettings(settings: Settings, svc: MeshService?, importOpen: B
                     modifier = Modifier.background(if (sel) Px.Accent else Px.Card2, RoundedCornerShape(999.dp)).clickable { settings.libraryQuotaGb = g }.padding(12.dp, 7.dp))
             }
         }
+    }
+    // Fichiers des discussions : récupérés tout seuls jusqu'à cette taille.
+    Column(Modifier.fillMaxWidth().padding(16.dp, 10.dp)) {
+        Text("Récupérer tout seul les fichiers des discussions", color = Color.White)
+        Text("Jusqu'à la taille choisie, seulement ceux de tes contacts et de tes groupes, et s'il reste ensuite 2 Go libres. Les autres attendent que tu appuies sur « Récupérer ».", color = Px.Muted, fontSize = 12.sp)
+        Choices(listOf(0 to "Jamais", 25 to "25 Mo", 200 to "200 Mo", -1 to "Toujours"), settings.autoGetMb) { settings.autoGetMb = it }
+    }
+    Column(Modifier.fillMaxWidth().padding(16.dp, 10.dp)) {
+        val carried by libState(0L to 0) { it.carrier.usedBytes() to it.carrier.count() }
+        Text("Place prêtée aux fichiers des autres", color = Color.White)
+        Text("Chaque téléphone Proximo porte de gros fichiers pour des gens trop loin l'un de l'autre. Ils sont chiffrés : personne ne peut les ouvrir ici. Gardés 8 jours au plus, seulement par le Wi-Fi, avec 30 % de batterie ou branché, et 2 Go restent toujours libres sur ton téléphone.", color = Px.Muted, fontSize = 12.sp)
+        Text(if (carried.second == 0) "Rien de porté en ce moment" else "En ce moment : ${carried.second} fichier${if (carried.second > 1) "s" else ""}, ${sizeText(carried.first)}", color = Px.AccentSoft, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+        Choices(listOf(5 to "5 Go", 10 to "10 Go", 20 to "20 Go", 50 to "50 Go", 0 to "Sans limite"), settings.carryGb) { settings.carryGb = it }
     }
     // Visible seulement chez le super admin ; les autres n'ont rien à y faire.
     if (isAdmin) Row(Modifier.fillMaxWidth().padding(16.dp, 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -201,4 +215,14 @@ private fun LibrarySettings(settings: Settings, svc: MeshService?, importOpen: B
         confirmButton = { TextButton(onClick = { confirmRemove = false; lib?.removeAdminKey() ?: settings.let { it.adminKey = null } }) { Text("Retirer", color = Px.Danger) } },
         dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("Annuler", color = Px.Muted) } },
     )
+}
+
+/** Une rangée de choix ; celui en cours est coloré. */
+@Composable
+private fun Choices(list: List<Pair<Int, String>>, now: Int, onPick: (Int) -> Unit) = Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    list.forEach { (v, label) ->
+        val sel = v == now
+        Text(label, color = if (sel) Px.Bg else Color.White, fontSize = 13.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
+            modifier = Modifier.background(if (sel) Px.Accent else Px.Card2, RoundedCornerShape(999.dp)).clickable { onPick(v) }.padding(12.dp, 7.dp))
+    }
 }

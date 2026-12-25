@@ -39,10 +39,10 @@ class ChatFile(
         /** Jusqu'à cette taille, le fichier part dans le message (et peut passer par des relais). */
         const val INLINE_MAX = 900_000
         /** Jusqu'à cette taille, un fichier d'un contact ou d'un groupe est récupéré tout seul ; au-delà, on appuie sur « Récupérer ». */
-        const val AUTO_MAX = 25_000_000L
+        const val AUTO_MB = 200
         private val MIME = Regex("^[a-z0-9.+-]{1,40}/[a-zA-Z0-9.+-]{1,90}$")
 
-        fun pieceSizeFor(size: Long) = if (size <= 1_073_741_824L) 262_144 else 1_048_576
+        fun pieceSizeFor(size: Long) = when { size <= 1_073_741_824L -> 262_144; size <= 8_000_000_000L -> 1_048_576; else -> 4_194_304 }
         fun piecesFor(size: Long): Int = ((size + pieceSizeFor(size) - 1) / pieceSizeFor(size)).toInt()
         /** L'identifiant mélange la clé et les empreintes : il ne dit rien du contenu à un voisin qui n'est pas dans la discussion. */
         fun idOf(key: ByteArray, hashes: ByteArray): String = fr.proximo.app.core.Hex.enc(Crypto.sha256("proximo-chat-v1|".toByteArray(), key, hashes).copyOfRange(0, 16))
@@ -61,7 +61,7 @@ class ChatFile(
             val j = JSONObject(String(blob, 2, len))
             val cid = j.getString("id"); val size = j.getLong("s"); val key = B64.dec(j.getString("k")); val inl = j.optInt("in") == 1; val tl = j.optInt("th")
             val at = 2 + len
-            require(LibRecords.HEX32.matches(cid) && key.size == 32 && size in 1..Library.MAX_FILE_BYTES && j.getInt("p") == pieceSizeFor(size) && tl in 0..12_000 && at + tl <= blob.size)
+            require(LibRecords.HEX32.matches(cid) && key.size == 32 && size in 1..Library.MAX_SANE && j.getInt("p") == pieceSizeFor(size) && tl in 0..12_000 && at + tl <= blob.size)
             val thumb = if (tl > 0) blob.copyOfRange(at, at + tl) else null
             val data = if (inl) blob.copyOfRange(at + tl, blob.size).also { require(it.size.toLong() == size) } else null
             ChatFile(cid, mid, chat, false, cleanName(j.getString("n")), cleanMime(j.optString("m")), size, pieceSizeFor(size), piecesFor(size), key, j.optInt("d").coerceIn(0, 86_400), thumb, inl, author, authorName, now) to data

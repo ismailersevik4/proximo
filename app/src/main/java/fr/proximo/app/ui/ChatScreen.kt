@@ -213,6 +213,12 @@ fun ChatScreen(chat: String, onBack: (() -> Unit)?, onOpenContacts: () -> Unit, 
     val videoFile = remember { File(ctx.cacheDir, "video.mp4") }
     val videoUri = remember { FileProvider.getUriForFile(ctx, ctx.packageName + ".files", videoFile) }
     fun sendVideoFrom(uri: Uri) = scope.launch {
+        // Privé et groupe : un fichier joint comme les autres (il peut être porté par les voisins).
+        if (!isAll) {
+            val own = File(ctx.cacheDir, "Vidéo du ${java.text.SimpleDateFormat("d-MM HH'h'mm", java.util.Locale.FRANCE).format(java.util.Date())}-${System.currentTimeMillis() % 100000}.mp4")
+            if (videoFile.length() > 0 && videoFile.renameTo(own)) svc?.messenger?.sendFile(chat, null, own) else svc?.messenger?.event("Vidéo illisible")
+            return@launch
+        }
         val (res, err) = withContext(Dispatchers.IO) { Videos.load(ctx, uri) }
         if (res != null) svc?.messenger?.sendVideo(chat, res.first, res.second) else svc?.messenger?.event(err ?: "Vidéo illisible")
     }
@@ -228,7 +234,7 @@ fun ChatScreen(chat: String, onBack: (() -> Unit)?, onOpenContacts: () -> Unit, 
     val pickVideo = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> if (uri != null) sendVideoFrom(uri) }
     val askCameraVideo = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> if (ok) captureVideo.launch(videoUri) else svc?.messenger?.event(cameraDenied) }
     fun videoGuard(action: () -> Unit) {
-        if (svc?.messenger?.canSendVideo(chat) == true) action() else svc?.messenger?.event("Vidéo impossible pour l'instant, le Bluetooth est trop lent" + (if (isAll || group != null) "" else svc?.p2p?.whyNot(chat)?.let { " et le Wi-Fi ne peut pas s'ouvrir : $it" } ?: "") + ". Envoie une photo ou un vocal.")
+        if (!isAll || svc?.messenger?.canSendVideo(chat) == true) action() else svc?.messenger?.event("Vidéo impossible pour l'instant, le Bluetooth est trop lent. Envoie une photo ou un vocal.")
     }
 
     var field by remember(chat) { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(text, androidx.compose.ui.text.TextRange(text.length))) }
@@ -579,6 +585,9 @@ private fun Bubble(m: Message, showName: Boolean, contactName: (String) -> Strin
                     Text("🆘 SOS : " + o.optString("t", m.body), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                     if (!m.mine && place != null) PositionInfo(place.first, place.second)
                     if (place != null) MapButton(m.mine, onLong = { menu = true }) { openPlace() }
+                    val ended by dbState(false) { it.sosEnded(m.from) >= m.time }
+                    if (ended) Text("✅ SOS terminé", color = Px.Ok, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp))
+                    else if (m.mine) SosOkButton()
                 }
                 Message.POLL -> {
                     val poll = remember(m.body) { Messenger.parsePoll(m.body) }

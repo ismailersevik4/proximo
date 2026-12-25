@@ -44,6 +44,8 @@ data class Message(
         const val POLL = "poll"
         /** Fichier joint (PDF, musique, vidéo longue…) : son contenu est suivi par la Bibliothèque (ChatFile), pas par « file ». */
         const val FILE = "file"
+        /** « Je vais bien » : termine tous les SOS de son auteur envoyés avant. */
+        const val SOSOK = "sosok"
     }
 }
 
@@ -377,6 +379,14 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "proximo.db",
     fun removeHeld(fid: String) { writableDatabase.delete("held", "fid=?", arrayOf(fid)); java.io.File(heldDir, "$fid.bin").delete() }
 
     // ---------- réglages divers ----------
+    // ---------- fin d'un SOS ----------
+    /** Heure du dernier « Je vais bien » de cette personne (0 = aucun). */
+    fun sosEnded(id: String): Long = kv("sosok:$id")?.toLongOrNull() ?: 0L
+    /** Vrai si ce « Je vais bien » est plus récent que le précédent. */
+    @Synchronized fun endSos(id: String, t: Long): Boolean { if (t <= sosEnded(id)) return false; kv("sosok:$id", t.toString()); return true }
+    /** Mon SOS de moins de 24 h pas encore terminé (son heure), ou null. */
+    fun openSos(me: String, now: Long): Long? = q("SELECT MAX(time) FROM messages WHERE chat=? AND mine=1 AND kind=?", ALL, Message.SOS) { it.getLong(0) }.firstOrNull()?.takeIf { it > now - 24 * 3600_000L && it > sosEnded(me) }
+
     fun kv(k: String): String? = q("SELECT v FROM kv WHERE k=?", k) { it.getString(0) }.firstOrNull()
     fun kv(k: String, v: String) { writableDatabase.execSQL("INSERT OR REPLACE INTO kv VALUES(?,?)", arrayOf(k, v)); bump() }
 

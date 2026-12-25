@@ -46,6 +46,16 @@ class Settings private constructor(ctx: Context) {
         get() = p.getInt("libQuotaGb", 10)
         set(v) { p.edit().putInt("libQuotaGb", v).apply(); bump() }
 
+    /** Place (en Go) prêtée aux gros fichiers des autres, portés chiffrés jusqu'à leur destinataire. 5 au moins ; 0 = sans limite. */
+    var carryGb: Int
+        get() = p.getInt("carryGb", 5).let { if (it <= 0) 0 else maxOf(5, it) }
+        set(v) { p.edit().putInt("carryGb", v).apply(); bump() }
+
+    /** Fichiers des discussions récupérés tout seuls jusqu'à cette taille (en Mo). 0 = jamais, -1 = toujours. */
+    var autoGetMb: Int
+        get() = p.getInt("autoGetMb", fr.proximo.app.library.ChatFile.AUTO_MB)
+        set(v) { p.edit().putInt("autoGetMb", v).apply(); bump() }
+
     /** Clé privée du super admin de la Bibliothèque (seulement sur le téléphone d'Ismail, importée à la main). */
     var adminKey: String?
         get() = p.getString("adminKey", null)
