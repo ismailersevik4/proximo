@@ -61,6 +61,10 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
         }
         /** Un wizz toutes les 30 s au plus vers un même contact. */
         const val WIZZ_EVERY_MS = 30_000L
+        /** Un SOS déclenche la sirène jusqu'à 24 h après son envoi (il peut mettre des heures à arriver par les porteurs). */
+        const val SOS_SIREN_MS = 24 * 3600_000L
+        /** « · il y a 40 min » ; rien pour un SOS tout frais (ou si l'horloge de l'expéditeur est en avance). */
+        fun ageLabel(ms: Long): String { val m = ms / 60_000; return when { m < 2 -> ""; m < 60 -> " · il y a $m min"; m < 48 * 60 -> " · il y a ${m / 60} h"; else -> " · il y a ${m / 1440} jours" } }
         /** Au-delà de 10 min de retard, un wizz s'affiche sans sonner. */
         const val WIZZ_FRESH_MS = 10 * 60_000L
         /** Côté réception : pas deux sonneries du même contact à moins de 20 s. */
@@ -878,9 +882,11 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
             val o = Db.jsonObj(inn.json.optString("b"))
             // Sa propre notification (une par personne) : un message de « Tout le monde » ne la remplace pas, et elle ouvre quand même « Tout le monde ».
             val nid = "sos:$from".hashCode(); sosNotifs.add(nid)
-            notify("🆘 SOS de $name", o.optString("t", "Besoin d'aide !"), Db.ALL, true, id = nid)
-            // Un SOS tout frais déclenche la sirène ; un vieux SOS arrivé en retard se contente du bip.
-            if (kotlin.math.abs(System.currentTimeMillis() - inn.json.optLong("t", System.currentTimeMillis())) < 15 * 60_000L) siren(from)
+            // Moins de 24 h : alerte et sirène, avec l'âge du SOS. Plus vieux : simple notification.
+            val age = System.currentTimeMillis() - inn.json.optLong("t", System.currentTimeMillis())
+            val fresh = age < SOS_SIREN_MS
+            notify("🆘 SOS de $name" + ageLabel(age), o.optString("t", "Besoin d'aide !"), Db.ALL, fresh, id = nid)
+            if (fresh) siren(from)
         } else store(f, Db.ALL, from, name, inn, kind)
     }
 

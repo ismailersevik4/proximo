@@ -47,7 +47,8 @@ class Frame(
         const val VERSION = 1
         const val HEADER = 2 + 1 + 1 + 1 + 1 + 1 + 16 + 8 + 8 + 4
         const val MAX_PAYLOAD = 4_500_000
-        const val DEFAULT_TTL = 7
+        /** Nombre de téléphones par lesquels un message peut passer (7 jusqu'à la 1.18.0, qui ramène aussi à 6 ce qu'elle relaie). */
+        const val DEFAULT_TTL = 50
 
         // Types de trames
         const val HELLO = 1          // mon identifiant + pseudo, dès qu'on se connecte

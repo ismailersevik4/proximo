@@ -274,7 +274,9 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "proximo.db",
     }
     fun purgeOld() {
         val d = System.currentTimeMillis() - 30L * 24 * 3600 * 1000
-        val old = (System.currentTimeMillis() - 40L * 24 * 3600 * 1000).toString()
+        // « Déjà vu » gardé 120 jours : avec 50 passages et 14 jours chez chaque porteur, un vieux message peut revenir longtemps
+        // après ; oublié trop tôt, il serait repris et réaffiché comme neuf.
+        val old = (System.currentTimeMillis() - 120L * 24 * 3600 * 1000).toString()
         writableDatabase.delete("seen", "t<?", arrayOf(old))
         writableDatabase.delete("acked", "t<?", arrayOf(old))
         var changed = false
@@ -301,13 +303,13 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "proximo.db",
         }
     }
 
-    /** Plafond de stockage des relais (300 Mo) : on efface d'abord ce qui n'est pas à moi, le plus lourd et le plus vieux. */
+    /** Plafond de stockage des relais (300 Mo) : jamais les miens ; d'abord les photos, vocaux et fichiers des autres, du plus vieux au plus récent, et les textes en dernier. */
     private fun capOutbox() {
         val files = (outboxDir.listFiles() ?: return).toList()
         var total = files.sumOf { it.length() }
         if (total <= OUTBOX_CAP) return
         val mine = q("SELECT fid FROM outbox WHERE mine=1") { it.getString(0) }.toSet()
-        val candidates = files.filter { it.nameWithoutExtension !in mine }.sortedWith(compareByDescending<java.io.File> { it.length() > 500_000 }.thenBy { it.lastModified() })
+        val candidates = files.filter { it.nameWithoutExtension !in mine }.sortedWith(CAP_ORDER)
         for (f in candidates) { if (total <= OUTBOX_CAP) break; total -= f.length(); removeOutbox(f.nameWithoutExtension) }
     }
 
@@ -386,6 +388,10 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "proximo.db",
 
     companion object {
         const val ALL = "all"
+        /** Au-delà de cette taille, une trame est une photo, un vocal long, un fichier… ; en dessous, un texte ou un petit message. */
+        const val SMALL = 50_000
+        /** Ordre de départ quand la place manque (un texte ne libère presque rien : il part en dernier). */
+        val CAP_ORDER: Comparator<java.io.File> = compareByDescending<java.io.File> { it.length() > SMALL }.thenBy { it.lastModified() }
         const val OUTBOX_CAP = 300L * 1024 * 1024
         const val HELD_CAP = 30L * 1024 * 1024
         private const val CONTACT_COLS = "id, name, dh, sg, status, added, last_seen, blocked"

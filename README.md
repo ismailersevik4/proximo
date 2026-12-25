@@ -4,7 +4,7 @@ Messagerie Android **sans Internet** : les téléphones se parlent directement e
 
 Conçu et développé par **Ismail Ersevik**.
 
-## Ce que fait l'appli (version 1.18.0, APK 47)
+## Ce que fait l'appli (version 1.18.1, APK 48)
 
 - **Radar** : les téléphones Proximo à portée, avec distance approximative, ceux déjà en contact et les inconnus (« ? »).
 - **Contacts** : ajout depuis le radar, par QR code ou par code `PRX-XXXX-XXXX` (l'ajout se fait dès que les deux téléphones sont à portée).
@@ -20,6 +20,7 @@ Conçu et développé par **Ismail Ersevik**.
 - **Sauvegarder son compte** (1.18.0) : un fichier fermé par un mot de passe (scrypt + AES-256-GCM) avec l'identité, les contacts, les groupes, les réglages, la page et, au choix, les discussions ; « J'ai déjà un compte » au premier démarrage pour le récupérer.
 - **Changer de téléphone par QR code** (1.18.0) : tout passe directement d'un téléphone à l'autre, chiffré, sans Internet ; l'ancien s'arrête dès que le nouveau a tout.
 - **Fichiers joints** 📎 (1.18.0) dans les discussions privées et les groupes : PDF, musique, zip, vidéos sans limite de durée. Jusqu'à 0,9 Mo, le fichier voyage dans le message (relais compris) ; au-delà, ses morceaux chiffrés sont demandés à un membre de la discussion à portée, avec reprise. **GIF animés** et **panneau d'emojis**.
+- **Jusqu'à 50 relais** (1.18.1 ; 7 avant) pour les textes, groupes, « Tout le monde », SOS, photos, vocaux et petits fichiers. La sirène d'un SOS sonne jusqu'à 24 h après son envoi, avec son âge dans la notification.
 - **Test de liaison** vers un contact : chemin emprunté (direct ou via combien de relais) et temps d'aller-retour.
 - **Relais fixe** : un téléphone laissé branché relaie à portée maximale, sans sonner ni notifier.
 - **Bluetooth seul** : indiqué dans la discussion ; photos et vocaux plus légers quand il n'y a pas de Wi-Fi direct.
@@ -44,7 +45,7 @@ Conçu et développé par **Ismail Ersevik**.
 - **Serveur de quartier** (Profil, 1.9.0) : ce téléphone montre la Bibliothèque comme un site web à tous ceux qui sont sur son Wi-Fi (qu'il peut créer lui-même), même sans Proximo et même sur iPhone : lecture des films et de la musique dans le navigateur, sous-titres, téléchargements. Seuls les fichiers « Tout le monde » entièrement sur le téléphone sont visibles. Il peut récupérer tout seul les fichiers partagés par les voisins. Même page que le serveur Raspberry Pi (dossier `raspberry/`).
 - **Partager Proximo** (Profil, 1.8.1) : envoie l'appli installée à un téléphone qui ne l'a pas encore (Quick Share, Bluetooth classique…).
 - **Mises à jour** depuis l'appli : par Internet (Releases GitHub) ou **de téléphone à téléphone** par Wi-Fi direct, avec secours Bluetooth (lent, reprise automatique).
-- **Suppression** de messages et effacement de discussions (sur le téléphone seulement) ; les messages en transit sont gardés par les relais 14 jours (petits messages), 3 jours (photos), 24 h (vidéos), plafond 300 Mo ; 30 jours chez l'expéditeur. Date complète et mention « reçu le… » pour les messages arrivés en retard, fiche détail au toucher.
+- **Suppression** de messages et effacement de discussions (sur le téléphone seulement) ; les messages en transit sont gardés par les relais 14 jours (petits messages), 8 jours (photos, vocaux longs, petits fichiers), 24 h (vidéos), plafond 300 Mo ; 30 jours chez l'expéditeur. Date complète et mention « reçu le… » pour les messages arrivés en retard, fiche détail au toucher.
 - **Photos de profil** échangées entre téléphones, **notification vivante** (téléphones à portée, messages en attente).
 - **Bibliothèque** (1.7.0) : l'« Internet du quartier » sans Internet. Chacun ajoute ses fichiers (films, séries, musique, revues, livres, cours) pour tout le monde, pour ses contacts ou pour lui seul ; le catalogue passe de voisin en voisin, même en Bluetooth. Le fichier reste chez ceux qui l'ont : on le récupère par morceaux vérifiés chez les voisins à portée, en Wi-Fi direct (aussi en Bluetooth jusqu'à 15 Mo, par petites tranches pour laisser passer les messages), avec reprise et plusieurs sources à la fois. Doublons réunis, place réservée réglable (10 Go par défaut).
 - **Lecteur VLC** (1.8.0) : le moteur de VLC (libVLC, licence LGPL 2.1) lit tous les formats (MKV, AVI, MP4, AC3, DTS…), même pendant la réception (un petit serveur local, sur le téléphone seulement, attend les morceaux qui manquent). Plein écran sans barre d'état ni barre de navigation (1.8.2), bouton pour passer à l'horizontale, pistes audio, format de l'image, avance/recul de 10 s.
