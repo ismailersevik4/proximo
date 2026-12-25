@@ -180,7 +180,7 @@ private fun onBox(ctx: android.content.Context): Boolean = try {
 } catch (e: Exception) { false }
 
 /**
- * Conseil quand un gros transfert par le Wi-Fi de secours est lent alors que le téléphone est aussi sur une box
+ * Conseil quand un gros transfert par le Wi-Fi de secours ou par la box est lent alors que le téléphone est aussi sur une box
  * (mesuré : 6 Mo/s sur la box, 35 Mo/s hors de la box). Affiché après 8 s de lenteur, retiré quand ça va mieux.
  */
 @Composable
@@ -194,7 +194,7 @@ fun BoxHint(p: LibProgress, size: Long) {
         while (true) {
             delay(2000)
             val left = size * (now.total - now.have) / maxOf(1, now.total)
-            val bad = now.bytesPerSec in 1..15_000_000 && left > 50_000_000 && svc?.p2p?.connectedPeers()?.isNotEmpty() == true && withContext(Dispatchers.IO) { onBox(ctx) }
+            val bad = now.bytesPerSec in 1..15_000_000 && left > 50_000_000 && svc?.core?.let { k -> k.connectedPeerIds().any { k.peer(it)?.lan == true } || svc?.p2p?.connectedPeers()?.isNotEmpty() == true } == true && withContext(Dispatchers.IO) { onBox(ctx) }
             slow = if (bad) slow + 1 else 0
             show = slow >= 4 || (show && bad)
         }

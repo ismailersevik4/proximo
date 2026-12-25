@@ -99,7 +99,7 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
         private val ready = java.util.concurrent.Semaphore(0)
         fun put(d: ByteArray) {
             val type = if (d.size > 3) d[3].toInt() and 0xff else 0
-            when { type == Frame.SOS -> quick.offerFirst(d); type == Frame.LIB && d.size > 20_000 -> bulk.offer(d); else -> quick.offer(d) }
+            when { type == Frame.SOS -> quick.offerFirst(d); type == Frame.LIB && d.size > 20_000 && !SendQueue.isList(d) -> bulk.offer(d); else -> quick.offer(d) }
             ready.release()
         }
         /** Prochaine trame à écrire, ou null si rien n'arrive dans la seconde. */

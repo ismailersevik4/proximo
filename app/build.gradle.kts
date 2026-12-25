@@ -5,8 +5,8 @@ plugins {
 }
 
 // Version de l'appli : à augmenter à chaque nouvelle APK (versionCode +1).
-val appVersionCode = 49
-val appVersionName = "1.19.0"
+val appVersionCode = 50
+val appVersionName = "1.19.1"
 
 android {
     namespace = "fr.proximo.app"
@@ -35,6 +35,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+    testOptions { unitTests.isIncludeAndroidResources = true }
     buildFeatures { compose = true; buildConfig = true }
     packaging {
         resources.excludes += setOf("META-INF/{AL2.0,LGPL2.1}", "META-INF/versions/9/OSGI-INF/MANIFEST.MF")
@@ -65,6 +66,9 @@ dependencies {
     implementation("androidx.exifinterface:exifinterface:1.3.7")
     // Moteur de VLC (LGPL 2.1) : lit tous les formats vidéo et audio, et les sous-titres.
     testImplementation("junit:junit:4.13.2")
+    // Android simulé sur l'ordinateur : essais du réseau entre plusieurs téléphones (LanTest).
+    testImplementation("org.robolectric:robolectric:4.14.1")
+    testImplementation("androidx.test:core:1.6.1")
     testImplementation("org.json:json:20240303")
     // Essais à plusieurs téléphones simulés, sur un vrai Android (émulateur) : sauvegarde du compte et fichiers joints.
     androidTestImplementation("androidx.test:runner:1.6.2")

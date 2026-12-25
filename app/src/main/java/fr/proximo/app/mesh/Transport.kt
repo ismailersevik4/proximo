@@ -35,6 +35,8 @@ interface Transport {
     fun backlog(peerId: String): Int = 0
     /** Comme [backlog], morceaux de fichiers compris (pour un transport qui les range à part). */
     fun bulkBacklog(peerId: String): Int = backlog(peerId)
+    /** Octets qui partiront avant une nouvelle liste de la Bibliothèque. */
+    fun listBacklog(peerId: String): Int = backlog(peerId)
     /** Octets de fichiers qu'on peut confier d'avance à ce transport. */
     val bulkBudget: Int get() = 2_000_000
 }
@@ -45,4 +47,6 @@ object Modes {
     const val BATTERIE = 2
     const val BLE = "ble"
     const val WIFI = "wifi"
+    /** Wi-Fi ordinaire : la même box, ou le partage de connexion d'un des téléphones. */
+    const val LAN = "lan"
 }

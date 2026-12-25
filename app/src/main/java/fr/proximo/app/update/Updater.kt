@@ -248,7 +248,7 @@ class Updater(private val ctx: Context, private val core: MeshCore) {
         val j = JSONObject().put("c", "req").put("v", myCode).put("ble", !wifi).put("have", have).toString()
         // L'état « réception en cours » est posé AVANT la demande : les morceaux ne sont acceptés que de ce voisin, et seulement pendant le transfert.
         receivingBle = !wifi; receivingFrom = peerId
-        progress.value = 0; transfer.value = Transfer(0, if (wifi) "Réception par Wi-Fi direct…" else "Réception par Bluetooth (lent)…", !wifi)
+        progress.value = 0; transfer.value = Transfer(0, if (wifi) "Réception par Wi-Fi…" else "Réception par Bluetooth (lent)…", !wifi)
         lastPartAt = System.currentTimeMillis(); receiveStart = lastPartAt
         core.send(Frame(Frame.APK, 0, 0, 0, Frame.newId(), core.myIdBytes(), Hex.dec(peerId), j.toByteArray()))
         scope.launch {
@@ -332,7 +332,7 @@ class Updater(private val ctx: Context, private val core: MeshCore) {
                 val pc = sent * 100 / total
                 val elapsed = System.currentTimeMillis() - start
                 val eta = if (sent > have.size) elapsed / (sent - have.size) * (total - sent) / 1000 else 0L
-                transfer.value = Transfer(pc, "Envoi de la mise à jour à $who… ${if (ble) "Bluetooth" else "Wi-Fi direct"}" + if (eta > 5) " · ~${eta / 60} min ${eta % 60} s" else "", ble)
+                transfer.value = Transfer(pc, "Envoi de la mise à jour à $who… ${if (ble) "Bluetooth" else "Wi-Fi"}" + if (eta > 5) " · ~${eta / 60} min ${eta % 60} s" else "", ble)
             }
             Log.i(tag, "APK envoyée à $peerId")
         } catch (e: Exception) { Log.w(tag, "envoi APK", e) }
@@ -364,7 +364,7 @@ class Updater(private val ctx: Context, private val core: MeshCore) {
         val elapsed = System.currentTimeMillis() - receiveStart
         val eta = if (receivedParts.size > 0) elapsed / receivedParts.size * (total - receivedParts.size) / 1000 else 0L
         progress.value = pc
-        transfer.value = Transfer(pc, (if (receivingBle) "Réception par Bluetooth (lent)…" else "Réception par Wi-Fi direct…") + if (eta > 5) " · ~${eta / 60} min ${eta % 60} s" else "", receivingBle)
+        transfer.value = Transfer(pc, (if (receivingBle) "Réception par Bluetooth (lent)…" else "Réception par Wi-Fi…") + if (eta > 5) " · ~${eta / 60} min ${eta % 60} s" else "", receivingBle)
         if (receivedParts.size == total) {
             receiving?.close(); receiving = null
             progress.value = -1; transfer.value = null; receiveStart = 0L

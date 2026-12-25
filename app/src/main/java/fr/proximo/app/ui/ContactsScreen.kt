@@ -84,6 +84,7 @@ fun ContactsScreen(onBack: () -> Unit, onOpenChat: (String) -> Unit) {
         ScreenHeader("Contacts", onBack)
         LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp)) {
             item {
+                BluetoothBanner(Modifier.padding(bottom = 12.dp))
                 Button(onClick = { askCamera.launch(android.Manifest.permission.CAMERA) }, modifier = Modifier.fillMaxWidth().height(50.dp)) {
                     Icon(Icons.Filled.QrCodeScanner, null); Spacer(Modifier.width(8.dp)); Text("Scanner un QR code", fontWeight = FontWeight.Bold)
                 }

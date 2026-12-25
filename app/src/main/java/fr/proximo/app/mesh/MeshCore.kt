@@ -29,6 +29,8 @@ data class Peer(
     val linked: Boolean,
     /** Relié mais sans preuve d'identité : ancienne version de Proximo, seules les mises à jour passent. */
     val limited: Boolean = false,
+    /** Relié par la même box (ou un partage de connexion). */
+    val lan: Boolean = false,
 ) {
     /** Distance approximative en mètres d'après la force du signal Bluetooth (très approximatif). */
     val meters: Int? get() = if (ble && rssi != 0) Math.pow(10.0, (-59 - rssi) / 25.0).toInt().coerceIn(1, 150) else null
@@ -152,6 +154,7 @@ class MeshCore(private val ctx: Context, private val transports: List<Transport>
             rssi = if (transport == Modes.BLE && rssi != 0) rssi else (old?.rssi ?: 0),
             linked = linked,
             limited = limited,
+            lan = (transport == Modes.LAN) || (old?.lan == true),
         )
         peerMap[peerId] = p
         publishPeers()
@@ -160,8 +163,8 @@ class MeshCore(private val ctx: Context, private val transports: List<Transport>
 
     override fun onPeerLost(peerId: String, transport: String) {
         val old = peerMap[peerId] ?: return
-        val p = old.copy(ble = if (transport == Modes.BLE) false else old.ble, wifi = if (transport == Modes.WIFI) false else old.wifi, linked = connectedPeerIds().contains(peerId))
-        if (!p.ble && !p.wifi) { peerMap.remove(peerId); onPeerChange?.invoke(p, false) } else peerMap[peerId] = p
+        val p = old.copy(ble = if (transport == Modes.BLE) false else old.ble, wifi = if (transport == Modes.WIFI) false else old.wifi, lan = if (transport == Modes.LAN) false else old.lan, linked = connectedPeerIds().contains(peerId))
+        if (!p.ble && !p.wifi && !p.lan) { peerMap.remove(peerId); onPeerChange?.invoke(p, false) } else peerMap[peerId] = p
         publishPeers()
     }
 
@@ -309,6 +312,8 @@ class MeshCore(private val ctx: Context, private val transports: List<Transport>
     private fun backlog(peerId: String): Int = transports.sumOf { it.backlog(peerId) }
     /** Octets confiés aux transports pour ce voisin et pas encore partis (la Bibliothèque freine ses envois avec). */
     fun backlogOf(peerId: String): Int = backlog(peerId)
+    /** Octets qui partiront avant une nouvelle liste de la Bibliothèque, sur le réseau qu'elle prendra (Wi-Fi d'abord). */
+    fun listBacklogOf(peerId: String): Int = (transports.firstOrNull { it.fast && it.hasFastLink(peerId) } ?: transports.firstOrNull { it.name == Modes.BLE && peerId in it.connectedPeers() })?.listBacklog(peerId) ?: 0
     /** Idem, morceaux de fichiers compris. */
     fun bulkBacklogOf(peerId: String): Int = transports.sumOf { it.bulkBacklog(peerId) }
     /** Avance permise pour les fichiers avec ce voisin : plus grande par le Wi-Fi de secours. */
@@ -464,7 +469,7 @@ class MeshCore(private val ctx: Context, private val transports: List<Transport>
                 // face à une liaison Bluetooth lente). Les petits messages passent toujours.
                 if (o.size > 4096 && backlog(p) > MAX_BACKLOG) continue
                 // Inventaire demandé à ce voisin : les gros messages attendent sa réponse (4 s au plus) ; les petits et les SOS partent.
-                if (o.size > 300 && o.type != Frame.SOS && (invWait[p] ?: 0L) > now) continue
+                if (o.size > 300 && o.type != Frame.SOS && o.type != Frame.CONTACT_REQ && o.type != Frame.CONTACT_ACCEPT && (invWait[p] ?: 0L) > now) continue
                 if (o.size > 600 && p in refusedBig) continue
                 if (o.fid in wifiOnly && !hasWifiLink(p)) { if (o.mine && p == o.dest) onNeedFast?.invoke(p); continue } // vidéo : Wi-Fi seulement
                 val d = data ?: db.outboxData(o.fid)?.also { data = it } ?: break

@@ -61,6 +61,10 @@ class MeshService : Service() {
         transports.add(aware)
         p2p = P2pTransport(this, me.id, { me.name }, holder)
         transports.add(p2p)
+        // En dernier : à choisir, le Wi-Fi direct passe avant la box (plus rapide, et rien ne dépend d'elle).
+        val lan = LanTransport(this, me.id, { me.name }, holder)
+        lan.onReady = { core.onLinkReady(it) }; lan.onFailed = { core.onDeliveryFailed(it) }
+        transports.add(lan)
         core = MeshCore(this, transports)
         p2p.core = core
         p2p.hasAware = aware.available && Build.VERSION.SDK_INT >= 29

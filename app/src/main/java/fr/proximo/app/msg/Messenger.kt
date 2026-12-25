@@ -533,7 +533,7 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
                 val ms = android.os.SystemClock.elapsedRealtime() - t0
                 val relays = maxOf(if (p.size > 9) p[9].toInt() and 0xff else 0, f.hops)
                 val name = db.contact(peer)?.name ?: "ce contact"
-                val path = if (relays == 0) "en direct (" + (if (core.hasWifiLink(peer)) "Wi-Fi et Bluetooth" else "Bluetooth seulement") + ")" else "via $relays relais"
+                val path = if (relays == 0) "en direct (" + (if (!core.hasWifiLink(peer)) "Bluetooth seulement" else if (core.hasBleLink(peer)) "Wi-Fi et Bluetooth" else "Wi-Fi") + ")" else "via $relays relais"
                 val time = if (ms < 1000) "$ms ms" else "%.1f s".format(java.util.Locale.FRANCE, ms / 1000.0)
                 event("Liaison avec $name : $path · aller-retour en $time")
             }

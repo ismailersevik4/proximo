@@ -150,7 +150,7 @@ fun ChatScreen(chat: String, onBack: (() -> Unit)?, onOpenContacts: () -> Unit, 
         isAll -> if (peers.isEmpty()) "Personne à portée pour l'instant" else "${peers.size} téléphone(s) à portée · messages publics"
         group != null -> "${group!!.members.size} membres · ${group!!.members.count { m -> peers.any { it.id == m } }} à portée"
         peer != null && peer.limited -> "Ancienne version de Proximo : il doit se mettre à jour pour recevoir tes messages"
-        peer != null -> if (peer.linked) "Joignable" + (peer.meters?.let { " · $it m" } ?: " · Wi-Fi direct") + (if (!wifiLink) (if (can) " · Bluetooth, Wi-Fi à la demande" else " · Bluetooth seul : ni appel ni vidéo") else "") else "À portée · liaison en attente (téléphone en veille ?)"
+        peer != null -> if (peer.linked) "Joignable" + (peer.meters?.let { " · $it m" } ?: if (peer.lan && !peer.wifi) " · Wi-Fi de la box" else " · Wi-Fi direct") + (if (!wifiLink) (if (can) " · Bluetooth, Wi-Fi à la demande" else " · Bluetooth seul : ni appel ni vidéo") else "") else "À portée · liaison en attente (téléphone en veille ?)"
         else -> "Hors de portée · les messages partiront dès que possible"
     }
 

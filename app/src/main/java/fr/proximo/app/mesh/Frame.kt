@@ -79,6 +79,8 @@ class Frame(
         const val FLAG_WIFI_ONLY = 1
         /** Drapeau : morceau de mise à jour autorisé à passer en Bluetooth (secours, lent). */
         const val FLAG_ALLOW_BLE = 2
+        /** Drapeau : liste de la Bibliothèque, qui passe avant les photos et les fichiers (ignoré par les anciennes versions). */
+        const val FLAG_LIST = 4
         val BROADCAST = ByteArray(8)
 
         fun newId(): ByteArray = Crypto.random(16)

@@ -15,6 +15,7 @@ import fr.proximo.app.core.Settings
 import fr.proximo.app.mesh.Frame
 import fr.proximo.app.mesh.MeshCore
 import fr.proximo.app.mesh.MeshService
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -847,17 +848,40 @@ class Library(private val ctx: Context, private val core: MeshCore) {
     /** Voisins dont la file d'envoi est pleine : on ne leur demande rien jusqu'à cette heure. */
     private val busyUntil = ConcurrentHashMap<String, Long>()
 
-    private val lastSummary = ConcurrentHashMap<String, Long>()
+    /** Où en est la réception des fiches d'un voisin (fichiers, pages, annonces…). */
+    private class Sync { @Volatile var done = false; @Volatile var doneAt = 0L; @Volatile var lastRx = 0L; @Volatile var speaksFin = false; val busy = java.util.concurrent.atomic.AtomicBoolean(false) }
+    private val syncs = ConcurrentHashMap<String, Sync>()
     fun onPeerAppeared(peerId: String) {
-        scope.launch(gossipDispatcher) {
-            delay(1200) // l'inventaire et les cartes de la messagerie passent d'abord
+        scope.launch {
+            delay(300)
             try {
-                val now = System.currentTimeMillis()
-                if (now - (lastSummary[peerId] ?: 0L) > 180_000) { lastSummary[peerId] = now; sendSummary(peerId) }
                 sendHave(peerId)
                 carrier.recent().let { if (it.isNotEmpty()) send(peerId, JSONObject().put("c", "cdn"), it) }
-            } catch (e: Exception) { Log.w(tag, "voisin $peerId", e) }
+                syncWith(peerId)
+            } catch (e: CancellationException) { throw e } catch (e: Exception) { Log.w(tag, "voisin $peerId", e) }
         }
+    }
+    /**
+     * Demande ses fiches à un voisin, et recommence si la réponse se perd (liaison coupée, trame perdue). Le voisin dit
+     * « fin » quand il a tout donné ; une version plus ancienne ne le dit pas : on s'arrête alors quand ses fiches n'arrivent plus.
+     */
+    private suspend fun syncWith(peerId: String) {
+        val s = syncs.getOrPut(peerId) { Sync() }
+        if (System.currentTimeMillis() - s.doneAt < 180_000 || !s.busy.compareAndSet(false, true)) return
+        try {
+            s.done = false
+            for (wait in SYNC_WAITS) {
+                if (peerId !in core.connectedPeerIds()) return // la prochaine liaison recommencera aussitôt
+                val from = System.currentTimeMillis()
+                val sent = sendSummary(peerId)
+                val asked = System.currentTimeMillis()
+                while (sent && !s.done && System.currentTimeMillis() - maxOf(asked, s.lastRx) < wait) { delay(250); if (peerId !in core.connectedPeerIds()) return }
+                if (s.done || (!s.speaksFin && s.lastRx >= from)) { s.doneAt = System.currentTimeMillis(); return }
+                if (!sent) delay(2000)
+            }
+            // Ancienne version qui n'avait rien à donner (elle ne répond pas) : inutile d'insister avant un moment.
+            if (!s.speaksFin) s.doneAt = System.currentTimeMillis()
+        } finally { s.busy.set(false) }
     }
     private fun cleanAvailability() {
         val linked = core.connectedPeerIds()
@@ -884,15 +908,16 @@ class Library(private val ctx: Context, private val core: MeshCore) {
      * Sommaire : les 8 premiers octets de chacune de mes fiches. Il me renverra celles que je n'ai pas.
      * Envoyé en parts de 1 500 fiches (12 Ko), une à la fois, pour laisser passer les messages entre deux en Bluetooth.
      */
-    private fun sendSummary(peerId: String) {
+    private suspend fun sendSummary(peerId: String): Boolean {
         val ids = db.heads().map { it.id }.take(LibraryDb.MAX_RECORDS)
         val parts = maxOf(1, (ids.size + SUM_PART - 1) / SUM_PART)
         for (k in 0 until parts) {
-            if (!waitRoom(peerId)) return
+            if (!waitRoom(peerId)) return false
             val bin = ByteArrayOutputStream(SUM_PART * 8)
             for (id in ids.subList(k * SUM_PART, minOf(ids.size, (k + 1) * SUM_PART))) bin.write(Hex.dec(id.take(16)))
-            send(peerId, JSONObject().put("c", "sum").put("k", k).put("of", parts), bin.toByteArray())
+            if (!send(peerId, JSONObject().put("c", "sum").put("k", k).put("of", parts), bin.toByteArray(), Frame.FLAG_LIST)) return false
         }
+        return true
     }
     /** Sommaires en cours de réception, par voisin. */
     private val sumParts = ConcurrentHashMap<String, Pair<HashSet<String>, HashSet<Int>>>()
@@ -906,31 +931,50 @@ class Library(private val ctx: Context, private val core: MeshCore) {
         val theirs = acc.first
         val m = mod()
         val missing = db.heads().filter { it.id.take(16) !in theirs && pushable(it, peerId, m) }
-        // Les décisions de modération d'abord (elles masquent peut-être des fichiers de la liste), puis le reste.
-        sendRecords(peerId, missing.sortedByDescending { it.kind == "mod" }.map { it.id })
+        // Les décisions de modération et les retraits d'abord (ils masquent peut-être des fichiers de la liste), puis les fichiers,
+        // puis le reste (pages et articles, dont les photos pèsent bien plus lourd).
+        val ids = missing.sortedBy { when (it.kind) { "mod" -> 0; "del" -> 1; "item" -> 2; else -> 3 } }.map { it.id }
+        // Il redemande : l'envoi précédent, calculé sur une liste dépassée, laisse la place à celui-ci.
+        serving.put(peerId, scope.launch {
+            try { if (sendRecords(peerId, ids) && waitRoom(peerId)) send(peerId, JSONObject().put("c", "fin"), flags = Frame.FLAG_LIST) }
+            catch (e: CancellationException) { throw e } catch (e: Exception) { Log.w(tag, "fiches pour $peerId", e) }
+        })?.cancel()
     }
-    /** Attend que la file d'envoi vers ce voisin se vide un peu (Bluetooth lent). Rend false s'il est parti. */
-    private fun waitRoom(peerId: String): Boolean {
-        val deadline = System.currentTimeMillis() + 120_000
-        while (core.backlogOf(peerId) > 6000) { if (System.currentTimeMillis() > deadline || peerId !in core.connectedPeerIds()) return false; Thread.sleep(100) }
-        return true
+    private val serving = ConcurrentHashMap<String, kotlinx.coroutines.Job>()
+    /**
+     * Attend que les listes déjà confiées à la liaison soient presque parties (Bluetooth lent) ; les photos et les fichiers
+     * en attente ne comptent pas, ils passent après. Rend false s'il est parti, ou si plus rien n'avance depuis 30 s.
+     */
+    private suspend fun waitRoom(peerId: String): Boolean {
+        var last = Int.MAX_VALUE; var moved = System.currentTimeMillis()
+        while (true) {
+            val n = core.listBacklogOf(peerId)
+            if (peerId !in core.connectedPeerIds()) return false
+            if (n <= 6000) return true
+            val now = System.currentTimeMillis()
+            if (n < last) moved = now else if (now - moved > 30_000) return false
+            last = n
+            delay(50)
+        }
     }
     /** Envoie des fiches par paquets : ~120 Ko en Wi-Fi direct, ~12 Ko en Bluetooth (un paquet à la fois). */
-    private fun sendRecords(peerId: String, ids: List<String>) {
-        val limit = if (core.hasWifiLink(peerId)) 120_000 else 12_000
+    private suspend fun sendRecords(peerId: String, ids: List<String>): Boolean {
         var batch = JSONArray(); var bytes = 0
-        fun flush(): Boolean {
+        suspend fun flush(): Boolean {
             if (batch.length() == 0) return true
             if (!waitRoom(peerId)) return false
-            send(peerId, JSONObject().put("c", "rec"), batch.toString().toByteArray()); batch = JSONArray(); bytes = 0
+            if (!send(peerId, JSONObject().put("c", "rec"), batch.toString().toByteArray(), Frame.FLAG_LIST)) return false
+            batch = JSONArray(); bytes = 0
             return true
         }
         for (id in ids) {
             val j = db.json(id) ?: continue
-            if (bytes > 0 && bytes + j.length > limit && !flush()) return
+            // (Relu à chaque fois : un Wi-Fi peut s'ouvrir ou se fermer en cours de route.)
+            val limit = if (core.hasWifiLink(peerId)) 120_000 else 12_000
+            if (bytes > 0 && bytes + j.length > limit && !flush()) return false
             batch.put(j); bytes += j.length
         }
-        flush()
+        return flush()
     }
     /** Fiches nouvelles (les miennes ou reçues) : données tout de suite aux voisins reliés, qui feront de même. */
     private fun spread(recs: List<LibRecord>, except: String?) {
@@ -940,7 +984,8 @@ class Library(private val ctx: Context, private val core: MeshCore) {
             for (p in core.connectedPeerIds()) {
                 if (p == except) continue
                 val l = recs.filter { pushable(it, p, m) }
-                if (l.isNotEmpty()) sendRecords(p, l.map { it.id })
+                // Chacun son envoi : un voisin lent ne retarde pas les autres.
+                if (l.isNotEmpty()) scope.launch { sendRecords(p, l.map { it.id }) }
             }
         }
     }
@@ -1049,7 +1094,7 @@ class Library(private val ctx: Context, private val core: MeshCore) {
         }
         val bin = ByteArrayOutputStream((complete.size + partial.size) * 16)
         for (c in complete + partial) bin.write(Hex.dec(c))
-        send(peerId, JSONObject().put("c", "have").put("nc", complete.size).put("cy", carrier.offered()), bin.toByteArray())
+        send(peerId, JSONObject().put("c", "have").put("nc", complete.size).put("cy", carrier.offered()), bin.toByteArray(), Frame.FLAG_LIST)
     }
     private fun onHave(peerId: String, nc: Int, bin: ByteArray) {
         val all = (0 until bin.size / 16).map { Hex.enc(bin.copyOfRange(it * 16, it * 16 + 16)) }
@@ -1112,7 +1157,8 @@ class Library(private val ctx: Context, private val core: MeshCore) {
         val id = head.optString("id")
         when (head.optString("c")) {
             "sum" -> scope.launch(gossipDispatcher) { onSummary(from, head.optInt("k", 0), head.optInt("of", 1), bin) }
-            "rec" -> scope.launch(gossipDispatcher) { onRecords(from, bin) }
+            "rec" -> { syncs.getOrPut(from) { Sync() }.lastRx = System.currentTimeMillis(); scope.launch(gossipDispatcher) { onRecords(from, bin) } }
+            "fin" -> syncs.getOrPut(from) { Sync() }.let { it.speaksFin = true; it.done = true }
             "have" -> { carrier.onRoom(from, head.optLong("cy")); onHave(from, head.optInt("nc"), bin) }
             // Portage : proposition, réponse, empreintes des morceaux chiffrés, reçus des destinataires.
             "cof" -> scope.launch(gossipDispatcher) { carrier.onOffer(from, head) }
@@ -1254,6 +1300,8 @@ class Library(private val ctx: Context, private val core: MeshCore) {
         const val SLICE = 24_576
         /** Fiches par part de sommaire. */
         const val SUM_PART = 1500
+        /** Silence accepté avant de redemander ses fiches à un voisin, essai après essai. */
+        private val SYNC_WAITS = longArrayOf(6_000, 12_000, 25_000, 60_000)
     }
 }
 

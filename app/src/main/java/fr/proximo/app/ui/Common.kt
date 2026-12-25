@@ -3,6 +3,8 @@ package fr.proximo.app.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -95,6 +97,29 @@ fun <T> dbState(initial: T, load: suspend (Db) -> T): State<T> {
     val db = Db.get(ctx)
     val tick by db.changes.collectAsState()
     return produceState(initial, tick) { value = withContext(Dispatchers.IO) { load(db) } }
+}
+
+/** Réseaux par lesquels ce voisin est vu : « Bluetooth + Wi-Fi direct + box ». */
+fun networksOf(p: Peer): String = listOfNotNull(if (p.ble) "Bluetooth" else null, if (p.wifi) "Wi-Fi direct" else null, if (p.lan) "Wi-Fi de la box" else null).joinToString(" + ")
+
+/** Bluetooth éteint : on le dit clairement, avec un bouton (Android demande une confirmation, une appli ne peut pas l'allumer seule). */
+@Composable
+fun BluetoothBanner(modifier: Modifier = Modifier) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    fun off(): Boolean = try { (ctx.getSystemService(android.content.Context.BLUETOOTH_SERVICE) as android.bluetooth.BluetoothManager).adapter?.isEnabled == false } catch (e: Exception) { false }
+    val isOff by androidx.compose.runtime.produceState(off()) { while (true) { value = off(); kotlinx.coroutines.delay(1500) } }
+    if (!isOff) return
+    val ask = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) {}
+    androidx.compose.foundation.layout.Row(
+        modifier.fillMaxWidth().background(Px.Warn.copy(alpha = 0.18f), androidx.compose.foundation.shape.RoundedCornerShape(14.dp)).padding(14.dp, 6.dp, 6.dp, 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("Bluetooth éteint : beaucoup de téléphones ne peuvent pas te voir, ni recevoir tes demandes de contact.", color = Color.White, fontSize = 13.sp, modifier = Modifier.weight(1f))
+        androidx.compose.material3.TextButton(onClick = {
+            try { ask.launch(android.content.Intent(android.bluetooth.BluetoothAdapter.ACTION_REQUEST_ENABLE)) }
+            catch (e: Exception) { try { ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS)) } catch (_: Exception) {} }
+        }) { Text("Activer", color = Px.Accent, fontWeight = FontWeight.Bold) }
+    }
 }
 
 @Composable

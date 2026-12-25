@@ -30,7 +30,6 @@ import android.util.Log
 import fr.proximo.app.core.Hex
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ConcurrentLinkedDeque
 
 /**
  * Transport Bluetooth basse consommation.
@@ -73,13 +72,8 @@ class BleTransport(private val ctx: Context, private val myId: String, private v
         var asks = 0
         var limitedAnnounced = false
         val assembler = Fragmenter.Assembler()
-        val queue = ConcurrentLinkedDeque<ByteArray>()
-        /** Octets en attente dans la file (pour que le cœur n'empile pas toute sa file d'attente en mémoire). */
-        val queued = java.util.concurrent.atomic.AtomicInteger(0)
-        fun enqueue(c: ByteArray) { queue.add(c); queued.addAndGet(c.size) }
-        /** Trame prioritaire (SOS) : ses morceaux passent devant tout ce qui attend, dans leur ordre. */
-        fun enqueueFirst(chunks: List<ByteArray>) { for (c in chunks.asReversed()) { queue.addFirst(c); queued.addAndGet(c.size) } }
-        fun clearQueue() { queue.clear(); queued.set(0) }
+        /** Ce qui attend, rangé par urgence. */
+        val queue = SendQueue()
         @Volatile var writing = false
         /** Heure du dernier morceau confié à Android, tant qu'il n'a pas confirmé son départ. */
         @Volatile var writingAt = 0L
@@ -159,7 +153,9 @@ class BleTransport(private val ctx: Context, private val myId: String, private v
         }
     }
 
-    override fun backlog(peerId: String): Int = links.values.filter { it.peerId == peerId }.sumOf { it.queued.get() }
+    override fun backlog(peerId: String): Int = links.values.filter { it.peerId == peerId }.sumOf { it.queue.bytes() }
+
+    override fun listBacklog(peerId: String): Int = links.values.filter { it.peerId == peerId }.sumOf { it.queue.listBytes() }
 
     override fun connectedPeers(): Set<String> = links.values.filter { it.ready && it.usable && it.peerId != null }.mapNotNull { it.peerId }.toSet()
     override fun limitedPeers(): Set<String> { val ok = connectedPeers(); return links.values.filter { it.ready && !it.authed && it.peerId != null }.mapNotNull { it.peerId }.filter { it !in ok }.toSet() }
@@ -171,8 +167,8 @@ class BleTransport(private val ctx: Context, private val myId: String, private v
         val link = links.values.filter { it.peerId == peerId && it.ready && it.usable }.maxByOrNull { it.lastRx }
             ?: (if (isApk) links.values.firstOrNull { it.peerId == peerId && it.ready } else null) ?: return false
         val chunks = Fragmenter.split(data, link.chunk)
-        // Un SOS ne fait pas la queue derrière des photos : il part en premier.
-        if (data.size > 3 && (data[3].toInt() and 0xff) == Frame.SOS) link.enqueueFirst(chunks) else for (c in chunks) link.enqueue(c)
+        // Un SOS, une demande de contact ou la liste de la Bibliothèque ne font pas la queue derrière des photos.
+        link.queue.add(SendQueue.laneOf(data), chunks)
         pump(link)
         return true
     }
@@ -307,19 +303,19 @@ class BleTransport(private val ctx: Context, private val myId: String, private v
         if (link.nonce != null) return
         val n = auth.newNonce(); link.nonce = n
         val ch = auth.challenge(n); link.challenge = ch; link.lastAsk = System.currentTimeMillis()
-        for (c in Fragmenter.split(ch, link.chunk)) link.enqueue(c)
+        link.queue.add(0, Fragmenter.split(ch, link.chunk))
         pump(link)
     }
 
     /** Battement de cœur : permet de voir en 30 s qu'un voisin s'est endormi (Samsung…) au lieu d'attendre 90 s. */
     private fun sendPing(link: Link, pong: Boolean) {
         val f = Frame(Frame.PING, 0, 0, 0, Frame.newId(), Hex.dec(myId), Frame.BROADCAST, byteArrayOf(if (pong) 1 else 0))
-        link.enqueue(f.encode()); pump(link)
+        link.queue.add(0, listOf(f.encode())); pump(link)
     }
 
     private fun sendHello(link: Link) {
         val f = Frame(Frame.HELLO, 0, 0, 0, Frame.newId(), Hex.dec(myId), Frame.BROADCAST, myName().toByteArray())
-        for (c in Fragmenter.split(f.encode(), link.chunk)) link.enqueue(c)
+        link.queue.add(0, Fragmenter.split(f.encode(), link.chunk))
         pump(link)
     }
 
@@ -331,7 +327,7 @@ class BleTransport(private val ctx: Context, private val myId: String, private v
         // Côté serveur aussi, on coupe vraiment la connexion (sinon elle reste ouverte chez Android sans servir).
         if (link.gatt == null) link.serverDevice?.let { try { server?.cancelConnection(it) } catch (_: Exception) {} }
         val pending = link.queue.isNotEmpty() || link.writing
-        link.clearQueue()
+        link.queue.clear()
         link.peerId?.let { id ->
             if (pending) MeshService.instance?.core?.onDeliveryFailed(id)
             if (links.values.none { it.peerId == id && it.ready }) listener.onPeerLost(id, name)
@@ -375,7 +371,7 @@ class BleTransport(private val ctx: Context, private val myId: String, private v
                 val fresh = Link(device.address).also { it.serverDevice = device; it.mtu = old.mtu; it.rssi = old.rssi; it.peerId = idByAddress[device.address] ?: old.peerId }
                 links[device.address] = fresh
                 val pending = old.queue.isNotEmpty() || old.writing
-                old.clearQueue()
+                old.queue.clear()
                 if (pending) old.peerId?.let { MeshService.instance?.core?.onDeliveryFailed(it) }
             }
             val link = links.getOrPut(device.address) { Link(device.address).also { it.serverDevice = device } }
@@ -389,16 +385,16 @@ class BleTransport(private val ctx: Context, private val myId: String, private v
 
     // ---------------- envoi / réception ----------------
     private fun pump(link: Link) {
-        if (links[link.address] !== link) { link.clearQueue(); return }
-        val chunk: ByteArray
+        if (links[link.address] !== link) { link.queue.clear(); return }
+        val item: SendQueue.Item
         synchronized(link) {
             if (link.writing) return
             // Le morceau est retiré de la file AVANT l'écriture : le rappel « écrit » d'Android peut arriver sur un autre fil
             // avant la fin de cette fonction, et il ne doit jamais retrouver le même morceau en tête (envoi en double, puis morceau suivant perdu).
-            chunk = link.queue.poll() ?: return
-            link.queued.addAndGet(-chunk.size)
+            item = link.queue.poll() ?: return
             link.writingAt = System.currentTimeMillis(); link.writing = true
         }
+        val chunk = item.chunk
         var ok = false
         try {
             val g = link.gatt
@@ -419,7 +415,7 @@ class BleTransport(private val ctx: Context, private val myId: String, private v
         if (ok) link.retries = 0 // le morceau est parti
         else {
             // Refusé : il retourne en tête de file et sera retenté.
-            synchronized(link) { link.queue.addFirst(chunk); link.queued.addAndGet(chunk.size); link.writing = false }
+            synchronized(link) { link.queue.putBack(item); link.writing = false }
             if (++link.retries > 200) { Log.w(tag, "écritures refusées en série : liaison coupée"); dropLink(link) }
             else handler.postDelayed({ pump(link) }, 50)
         }
@@ -459,7 +455,7 @@ class BleTransport(private val ctx: Context, private val myId: String, private v
             if (auth.isChallenge(f)) {
                 // Ma réponse passe devant tout le reste : elle doit arriver avant mes premiers messages.
                 auth.answer(f)?.let { a ->
-                    link.enqueueFirst(Fragmenter.split(a, link.chunk)); pump(link)
+                    link.queue.add(0, Fragmenter.split(a, link.chunk)); pump(link)
                     if (!link.answered) { link.answered = true; if (link.authed) link.peerId?.let { MeshService.instance?.core?.onLinkReady(it) } }
                 }
             } else if (auth.isAnswer(f) && !link.authed) {
@@ -524,7 +520,7 @@ class BleTransport(private val ctx: Context, private val myId: String, private v
                 if (l.ready && now - l.lastPing > 15_000) { l.lastPing = now; sendPing(l, pong = false) }
                 // Preuve d'identité toujours pas reçue (question perdue ?) : on la repose.
                 // (La même trame à chaque fois ; toutes les 15 s trois fois, puis une fois par minute pour une ancienne version qui ne répondra pas.)
-                if (l.ready && !l.authed && now - l.lastAsk > (if (l.asks >= 3) 60_000 else 14_000)) l.challenge?.let { ch -> l.lastAsk = now; l.asks++; for (c in Fragmenter.split(ch, l.chunk)) l.enqueue(c); pump(l) }
+                if (l.ready && !l.authed && now - l.lastAsk > (if (l.asks >= 3) 60_000 else 14_000)) l.challenge?.let { ch -> l.lastAsk = now; l.asks++; l.queue.add(0, Fragmenter.split(ch, l.chunk)); pump(l) }
                 // Voisins plus annoncés depuis 90 s : on coupe la liaison.
                 val adv = seenAdv[l.address] ?: l.lastSeen
                 if (now - maxOf(adv, l.lastSeen) > 90_000) dropLink(l)

@@ -93,17 +93,20 @@ fun RadarScreen(onOpenChat: (String) -> Unit) {
         if (mySos != null) Row(Modifier.fillMaxWidth().padding(20.dp, 0.dp, 20.dp, 10.dp).background(Px.Danger.copy(alpha = 0.25f), RoundedCornerShape(14.dp)).padding(14.dp, 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Ton SOS circule encore", color = Color.White, fontSize = 14.sp, modifier = Modifier.weight(1f)); SosOkButton()
         }
-        Row(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        BluetoothBanner(Modifier.padding(20.dp, 0.dp, 20.dp, 10.dp))
+        @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+        androidx.compose.foundation.layout.FlowRow(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             val ble = status[Modes.BLE]; val wifi = status[Modes.WIFI]
             Chip(if (ble?.enabled == true) "Bluetooth ✓" else "Bluetooth ✗", ble?.enabled == true)
-            // Sans Wi-Fi Aware, le Wi-Fi de secours s'ouvre quand il faut : ce n'est pas une panne.
-            val onDemand = wifi?.enabled != true && svc?.p2p?.ready == true
+            // Sans Wi-Fi Aware, le Wi-Fi de secours s'ouvre quand il faut : ce n'est pas une panne (mais il a besoin du Bluetooth pour s'ouvrir).
+            val onDemand = wifi?.enabled != true && svc?.p2p?.ready == true && ble?.enabled == true
             Chip(if (wifi?.enabled == true) "Wi-Fi direct ✓" else if (onDemand) "Wi-Fi à la demande ✓" else "Wi-Fi direct ✗", wifi?.enabled == true || onDemand)
+            if (status[Modes.LAN]?.enabled == true) Chip("Wi-Fi de la box ✓", true)
             key(settingsTick) { Chip("Mode : " + when (settings.mode) { Modes.PORTEE -> "portée"; Modes.BATTERIE -> "batterie"; else -> "normal" }, null) }
         }
         // Tous les avertissements des transports, y compris ceux d'un Bluetooth « actif » qui ne marche qu'à moitié
         // (téléphone qui ne peut pas s'annoncer, recherche en erreur, localisation coupée…).
-        status.filter { (k, _) -> !(k == Modes.WIFI && svc?.p2p?.ready == true) }.values.filter { !it.enabled || !it.detail.endsWith("actif") }.map { it.detail }.distinct().forEach {
+        status.filter { (k, v) -> k != Modes.LAN && !(k == Modes.BLE && v.detail == "Bluetooth éteint") && !(k == Modes.WIFI && svc?.p2p?.ready == true) }.values.filter { !it.enabled || !it.detail.endsWith("actif") }.map { it.detail }.distinct().forEach {
             Text(it, color = Px.Warn, fontSize = 12.sp, modifier = Modifier.padding(20.dp, 8.dp, 20.dp, 0.dp))
         }
 
@@ -111,7 +114,7 @@ fun RadarScreen(onOpenChat: (String) -> Unit) {
             Radar(peers, contacts, onTap = { selected = it })
         }
         Text(
-            if (peers.isEmpty()) "Les téléphones qui ont Proximo apparaissent ici dès qu'ils sont à portée (Bluetooth ou Wi-Fi direct)."
+            if (peers.isEmpty()) "Les téléphones qui ont Proximo apparaissent ici dès qu'ils sont à portée (Bluetooth, Wi-Fi direct ou même box)."
             else "Appuie sur un téléphone pour l'ajouter, lui écrire ou l'appeler. Les « ? » ne sont pas encore dans tes contacts.",
             color = Px.Muted, fontSize = 13.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(20.dp, 0.dp, 20.dp, 14.dp),
         )
@@ -130,7 +133,7 @@ fun RadarScreen(onOpenChat: (String) -> Unit) {
             text = {
                 Column {
                     Text(buildString {
-                        append(if (p.ble) "Bluetooth" else ""); if (p.ble && p.wifi) append(" + "); append(if (p.wifi) "Wi-Fi direct" else "")
+                        append(networksOf(p))
                         p.meters?.let { append(" · environ $it m") }
                         if (p.linked) append(" · liaison ouverte")
                     }, color = Px.Muted)
@@ -217,7 +220,7 @@ private fun Radar(peers: List<Peer>, contacts: List<Contact>, onTap: (Peer) -> U
             val dist = when {
                 m != null && m <= 30 -> 0.08f + 0.25f * (m / 30f)
                 m != null -> (0.33f + 0.33f * ((m - 30) / 70f)).coerceAtMost(0.9f)
-                p.wifi -> 0.5f
+                p.wifi || p.lan -> 0.5f
                 else -> 0.8f
             }
             val pos = Offset(c.x + (R * dist * cos(a)).toFloat(), c.y + (R * dist * sin(a)).toFloat())
@@ -233,7 +236,7 @@ private fun Radar(peers: List<Peer>, contacts: List<Contact>, onTap: (Peer) -> U
             drawCircle(if (known) accent else muted, r, pos, style = Stroke(2.dp.toPx()))
             if (photo == null) drawContext.canvas.nativeCanvas.drawText(if (known) initials(contact?.name) else "?", pos.x, pos.y + 4.dp.toPx(), initialsPaint)
             val name = contact?.name ?: p.name
-            val sub = buildString { if (name != null) append(name); if (m != null) append(" · $m m") else if (p.wifi) append(" · Wi-Fi") }
+            val sub = buildString { if (name != null) append(name); if (m != null) append(" · $m m") else if (p.wifi || p.lan) append(" · Wi-Fi") }
             if (sub.isNotEmpty()) drawContext.canvas.nativeCanvas.drawText(sub, pos.x, pos.y + r + 14.dp.toPx(), labelPaint)
         }
         // moi

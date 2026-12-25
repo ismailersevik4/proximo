@@ -114,7 +114,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                 Row(Modifier.fillMaxWidth().padding(16.dp, 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(if (stopped) "Réseau arrêté" else "Arrêter le réseau", color = if (stopped) Px.Warn else Color.White)
-                        Text(if (stopped) "Proximo ne cherche plus personne et ne reçoit rien. Appuie sur Démarrer pour reprendre." else "Coupe Bluetooth et Wi-Fi direct de Proximo jusqu'à ce que tu appuies sur Démarrer.", color = Px.Muted, fontSize = 12.sp)
+                        Text(if (stopped) "Proximo ne cherche plus personne et ne reçoit rien. Appuie sur Démarrer pour reprendre." else "Coupe le Bluetooth et le Wi-Fi de Proximo jusqu'à ce que tu appuies sur Démarrer.", color = Px.Muted, fontSize = 12.sp)
                     }
                     if (stopped) TextButton(onClick = { MeshService.resume(ctx) }) { Text("Démarrer") }
                     else TextButton(onClick = { MeshService.stop(ctx) }) { Text("Arrêter", color = Px.Danger) }
