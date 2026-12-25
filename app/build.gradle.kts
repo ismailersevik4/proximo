@@ -5,8 +5,8 @@ plugins {
 }
 
 // Version de l'appli : à augmenter à chaque nouvelle APK (versionCode +1).
-val appVersionCode = 46
-val appVersionName = "1.17.5"
+val appVersionCode = 47
+val appVersionName = "1.18.0"
 
 android {
     namespace = "fr.proximo.app"
@@ -19,8 +19,9 @@ android {
         versionCode = appVersionCode
         versionName = appVersionName
         vectorDrawables { useSupportLibrary = true }
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Lecteur VLC : seulement les processeurs des téléphones (ARM 64 et 32 bits), pas ceux des émulateurs.
-        ndk { abiFilters += setOf("arm64-v8a", "armeabi-v7a") }
+        ndk { abiFilters += setOf("arm64-v8a", "armeabi-v7a"); if (project.hasProperty("emulateur")) abiFilters += "x86_64" }
     }
 
     buildTypes {
@@ -60,9 +61,13 @@ dependencies {
     implementation("com.google.zxing:core:3.5.3")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0") { isTransitive = false }
     implementation("io.coil-kt:coil-compose:2.7.0")
+    implementation("io.coil-kt:coil-gif:2.7.0")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
     // Moteur de VLC (LGPL 2.1) : lit tous les formats vidéo et audio, et les sous-titres.
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
+    // Essais à plusieurs téléphones simulés, sur un vrai Android (émulateur) : sauvegarde du compte et fichiers joints.
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("junit:junit:4.13.2")
     implementation("org.videolan.android:libvlc-all:3.7.2") { exclude(group = "org.jetbrains.kotlin"); exclude(group = "androidx.legacy") }
 }

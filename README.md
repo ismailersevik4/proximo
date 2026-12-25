@@ -4,7 +4,7 @@ Messagerie Android **sans Internet** : les téléphones se parlent directement e
 
 Conçu et développé par **Ismail Ersevik**.
 
-## Ce que fait l'appli (version 1.17.5, APK 46)
+## Ce que fait l'appli (version 1.18.0, APK 47)
 
 - **Radar** : les téléphones Proximo à portée, avec distance approximative, ceux déjà en contact et les inconnus (« ? »).
 - **Contacts** : ajout depuis le radar, par QR code ou par code `PRX-XXXX-XXXX` (l'ajout se fait dès que les deux téléphones sont à portée).
@@ -17,6 +17,9 @@ Conçu et développé par **Ismail Ersevik**.
 - **SOS prioritaire** : il passe devant tout ce qui attend d'être envoyé. « Appel manqué » noté dans la discussion. « Renvoyer » sur un message en échec.
 - **Inventaire** : à l'ouverture d'une liaison, les téléphones se disent ce qu'ils ont déjà pour ne pas se le renvoyer.
 - **Répondre** à un message précis, **réactions** (👍 ❤️ 😂 😮 🙏), accusé **« Lu »** en discussion privée (désactivable), brouillon gardé par discussion.
+- **Sauvegarder son compte** (1.18.0) : un fichier fermé par un mot de passe (scrypt + AES-256-GCM) avec l'identité, les contacts, les groupes, les réglages, la page et, au choix, les discussions ; « J'ai déjà un compte » au premier démarrage pour le récupérer.
+- **Changer de téléphone par QR code** (1.18.0) : tout passe directement d'un téléphone à l'autre, chiffré, sans Internet ; l'ancien s'arrête dès que le nouveau a tout.
+- **Fichiers joints** 📎 (1.18.0) dans les discussions privées et les groupes : PDF, musique, zip, vidéos sans limite de durée. Jusqu'à 0,9 Mo, le fichier voyage dans le message (relais compris) ; au-delà, ses morceaux chiffrés sont demandés à un membre de la discussion à portée, avec reprise. **GIF animés** et **panneau d'emojis**.
 - **Test de liaison** vers un contact : chemin emprunté (direct ou via combien de relais) et temps d'aller-retour.
 - **Relais fixe** : un téléphone laissé branché relaie à portée maximale, sans sonner ni notifier.
 - **Bluetooth seul** : indiqué dans la discussion ; photos et vocaux plus légers quand il n'y a pas de Wi-Fi direct.

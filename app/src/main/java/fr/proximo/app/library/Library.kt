@@ -72,13 +72,14 @@ class Library(private val ctx: Context, private val core: MeshCore) {
 
     fun start() {
         scope.launch {
-            try { applyModeration(); resumeDownloads(); retractOrphans() } catch (e: Exception) { Log.e(tag, "démarrage", e) }
+            try { sweepChatFiles(); applyModeration(); resumeDownloads(); retractOrphans() } catch (e: Exception) { Log.e(tag, "démarrage", e) }
             var n = 0
             while (true) {
                 delay(400)
                 try { tickDownloads() } catch (e: Exception) { Log.e(tag, "réceptions", e) }
                 if (++n % 1500 == 0) try { quartier.purgeExpired(); db.purge(System.currentTimeMillis(), me.id) } catch (e: Exception) { Log.e(tag, "ménage", e) } // toutes les 10 min
                 if (n % 25 == 0) cleanAvailability()
+                if (n % 25 == 0 && (sweptAt != msgDb.deletions || n % 1500 == 0)) try { sweepChatFiles() } catch (e: Exception) { Log.e(tag, "ménage des discussions", e) }
             }
         }
     }
@@ -150,6 +151,7 @@ class Library(private val ctx: Context, private val core: MeshCore) {
      * celle qui colle à la liste d'empreintes connue, puis ma propre fiche, puis celle qui colle à ce que j'ai déjà.
      */
     fun itemFor(cid: String): LibItem? {
+        chatFiles[cid]?.let { return it.item }
         val m = mod()
         val l = itemsOf(cid).filter { !m.isBanned(it.author) && it.recordId !in lying }.sortedBy { it.time }
         val first = l.firstOrNull() ?: return null
@@ -167,6 +169,7 @@ class Library(private val ctx: Context, private val core: MeshCore) {
     @Synchronized private fun dropLying(cid: String, bad: LibItem) {
         fun same(i: LibItem) = i.size == bad.size && i.pieceSize == bad.pieceSize
         if (active[cid]?.item?.let { same(it) } == false) return // déjà reparti avec une autre fiche
+        if (isChat(cid)) { pause(cid); return } // fichier de discussion : une seule fiche, celle du message
         itemsOf(cid).filter { same(it) }.forEach { lying.add(it.recordId) }
         active.remove(cid)?.let { d -> synchronized(d) { db.saveBits(cid, d.bits); try { d.raf.close() } catch (_: Exception) {} } }
         val l = db.local(cid)?.takeIf { !it.own && !it.complete } ?: return
@@ -323,6 +326,112 @@ class Library(private val ctx: Context, private val core: MeshCore) {
         announceHaveSoon()
     }
 
+    // =============== fichiers joints aux discussions ===============
+    /** Tous les fichiers joints connus (peu nombreux), gardés en mémoire. */
+    private val chatFiles = ConcurrentHashMap<String, ChatFile>().apply { for (f in db.chatFiles()) put(f.cid, f) }
+    private val mediaDir = fr.proximo.app.core.Backup.mediaDir(ctx)
+    fun isChat(cid: String) = chatFiles.containsKey(cid)
+    fun chatFile(mid: String): ChatFile? = chatFiles.values.firstOrNull { it.mid == mid }
+    private fun putChat(f: ChatFile) { db.saveChatFile(f); chatFiles[f.cid] = f }
+    /** Chiffre (ou ouvre) un morceau d'un fichier de discussion ; un fichier de la Bibliothèque passe tel quel. */
+    private fun lock(cid: String, what: String, d: ByteArray): ByteArray = chatFiles[cid]?.let { Crypto.aesEncrypt(it.key, d, "$cid|$what".toByteArray()) } ?: d
+    private fun unlock(cid: String, what: String, d: ByteArray): ByteArray? { val f = chatFiles[cid] ?: return d; return if (d.size < 28) null else Crypto.aesDecrypt(f.key, d, "$cid|$what".toByteArray()) }
+    private fun inlineFile(f: ChatFile) = File(mediaDir, "${f.cid}.${f.item.ext}")
+    private fun localOf(f: ChatFile, path: String?, uri: String?) = LibLocal(f.cid, path, uri, f.size, f.pieces, ByteArray(0), true, System.currentTimeMillis(), false)
+
+    /**
+     * Prépare un fichier à joindre : petit, il part dans le message ; gros, ses empreintes sont calculées et il reste
+     * lu là où il est. Rend la fiche et le contenu à joindre au message. Lance une erreur dite simplement sinon.
+     * [own] : fichier fabriqué par Proximo (vidéo filmée), à garder dans l'appli.
+     */
+    fun prepareChatFile(chat: String, uri: Uri?, own: File?): Pair<ChatFile, ByteArray> {
+        fun bad(m: String): Nothing = throw java.io.IOException(m)
+        val src = uri ?: Uri.fromFile(own!!)
+        var size = own?.length() ?: -1L; var name = own?.name ?: ""
+        if (uri != null) try {
+            ctx.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE, OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) { if (!c.isNull(0)) size = c.getLong(0); name = c.getString(1) ?: "" } }
+        } catch (_: Exception) {}
+        if (size <= 0) size = try { ctx.contentResolver.openAssetFileDescriptor(src, "r")?.use { it.length } ?: -1L } catch (e: Exception) { -1L }
+        if (size <= 0) bad("fichier vide ou illisible")
+        if (size > MAX_FILE_BYTES) bad("fichier trop gros (8 Go au maximum)")
+        val clean = ChatFile.cleanName(name.ifBlank { uri?.lastPathSegment?.substringAfterLast('/') ?: "" })
+        val mime = ChatFile.cleanMime(if (own != null) (if (own.name.endsWith(".gif")) "image/gif" else "video/mp4") else ctx.contentResolver.getType(src) ?: android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(clean.substringAfterLast('.', "").lowercase()))
+        val thumb = try { Thumbs.make(ctx, src, mime) } catch (e: Throwable) { null }
+        val secs = if (mime.startsWith("video/") || mime.startsWith("audio/")) try {
+            val r = android.media.MediaMetadataRetriever()
+            try { r.setDataSource(ctx, src); ((r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) / 1000).toInt() } finally { r.release() }
+        } catch (e: Exception) { 0 } else 0
+        val key = Crypto.random(32); val p = ChatFile.pieceSizeFor(size); val np = ChatFile.piecesFor(size)
+        val inline = size <= ChatFile.INLINE_MAX
+        var data: ByteArray? = null
+        val hl = ByteArrayOutputStream(np * 32)
+        try {
+            adding.value = clean to 0
+            (ctx.contentResolver.openInputStream(src) ?: bad("fichier illisible")).use { inp ->
+                if (inline) { val b = inp.readBytes(); if (b.size.toLong() != size) bad("lecture du fichier interrompue"); data = b }
+                else {
+                    val buf = ByteArray(p); var read = 0L
+                    for (i in 0 until np) {
+                        val want = minOf(p.toLong(), size - read).toInt(); var got = 0
+                        while (got < want) { val n = inp.read(buf, got, want - got); if (n < 0) break; got += n }
+                        if (got != want) bad("lecture du fichier interrompue")
+                        hl.write(java.security.MessageDigest.getInstance("SHA-256").apply { update(buf, 0, got) }.digest()); read += got
+                        if (i % 8 == 0) adding.value = clean to (read * 100 / size).toInt()
+                    }
+                }
+            }
+        } finally { adding.value = null }
+        val cid = if (inline) Hex.enc(Crypto.random(16)) else ChatFile.idOf(key, hl.toByteArray())
+        val f = ChatFile(cid, "", chat, true, clean, mime, size, p, np, key, secs, thumb, inline, me.id, me.name, System.currentTimeMillis())
+        val path: File? = when {
+            inline -> inlineFile(f).also { it.writeBytes(data!!); own?.delete() }
+            own != null -> File(dir, "$cid.${f.item.ext}").also { if (!own.renameTo(it)) { own.copyTo(it, true); own.delete() } }
+            else -> null
+        }
+        if (!inline) File(dir, "$cid.hl").writeBytes(hl.toByteArray())
+        if (path == null) try { ctx.contentResolver.takePersistableUriPermission(src, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (e: Exception) { Log.w(tag, "accès durable refusé", e); bad("Android ne laisse pas Proximo garder l'accès à ce fichier : copie-le d'abord dans tes Téléchargements") }
+        db.saveLocal(localOf(f, path?.absolutePath, if (path == null) src.toString() else null))
+        putChat(f)
+        return f to f.pack(data)
+    }
+    /** Le message est parti : le fichier lui est rattaché et proposé aux membres à portée. */
+    fun attach(cid: String, mid: String) { chatFiles[cid]?.let { putChat(it.copy(mid = mid, added = System.currentTimeMillis())) }; announceHaveSoon() }
+    /** Contenu d'un petit fichier à renvoyer (null s'il n'est plus là). */
+    fun repack(f: ChatFile): ByteArray? { val d = if (f.inline) try { inlineFile(f).readBytes() } catch (e: Exception) { return null } else null; return if (f.inline || db.local(f.cid) != null) f.pack(d) else null }
+
+    /** Fichier joint reçu avec un message. [auto] : petit ou moyen fichier de quelqu'un que je connais, récupéré tout seul. */
+    fun onChatFile(blob: ByteArray, mid: String, chat: String, from: String, name: String, auto: Boolean): Boolean {
+        val (f, data) = ChatFile.unpack(blob, mid, chat, from, name, System.currentTimeMillis()) ?: return false
+        if (chatFiles.containsKey(f.cid)) return false
+        if (data != null) { inlineFile(f).writeBytes(data); db.saveLocal(localOf(f, inlineFile(f).absolutePath, null)) }
+        putChat(f)
+        if (data == null && auto && f.size <= ChatFile.AUTO_MAX) scope.launch { download(f.cid) }
+        return true
+    }
+    /** Combien de voisins reliés ont ce fichier (en entier ou en partie). */
+    fun near(cid: String): Int = sourcesFor(cid).size
+    /** Copie d'un fichier reçu vers un endroit choisi par l'utilisateur. */
+    fun copyTo(cid: String, uri: Uri) {
+        val h = openRead(cid) ?: throw java.io.IOException("fichier absent")
+        h.use { r -> (ctx.contentResolver.openOutputStream(uri, "wt") ?: throw java.io.IOException("écriture refusée")).use { o ->
+            val buf = ByteArray(1 shl 16); var pos = 0L
+            while (true) { val n = r.read(pos, buf, 0, buf.size); if (n <= 0) break; o.write(buf, 0, n); pos += n }
+        } }
+    }
+    private fun member(f: ChatFile, peerId: String): Boolean {
+        if (msgDb.contact(peerId)?.blocked == true) return false
+        return if (msgDb.contact(f.chat) != null) f.chat == peerId else msgDb.group(f.chat)?.members?.contains(peerId) == true
+    }
+    private var sweptAt = -1L
+    /** Message supprimé, discussion vidée, groupe quitté : son fichier part de ce téléphone (jamais mon original). */
+    private fun sweepChatFiles() {
+        sweptAt = msgDb.deletions
+        val now = System.currentTimeMillis()
+        for (f in chatFiles.values) if (now - f.added > 120_000 && (f.mid.isEmpty() || msgDb.message(f.mid) == null)) { remove(f.cid); chatFiles.remove(f.cid); db.removeChatFile(f.cid) }
+        // Compte récupéré : les petits fichiers sont revenus avec les discussions, on les retrouve ici.
+        for (f in chatFiles.values) if (f.inline && db.local(f.cid) == null && inlineFile(f).exists()) db.saveLocal(localOf(f, inlineFile(f).absolutePath, null))
+    }
+
     // =============== réception d'un fichier ===============
     private class Dl(val item: LibItem, val raf: RandomAccessFile, val bits: ByteArray, var hl: ByteArray?) {
         val inflight = HashMap<Int, Pair<String, Long>>()
@@ -400,7 +509,8 @@ class Library(private val ctx: Context, private val core: MeshCore) {
         active.remove(cid)?.let { d -> synchronized(d) { try { d.raf.close() } catch (_: Exception) {} } }
         val l = db.local(cid)
         l?.path?.let { File(it).delete(); File(File(it).parentFile, "$cid.part").delete() }
-        if (l?.own == true) try { ctx.contentResolver.releasePersistableUriPermission(Uri.parse(l.uri), Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
+        // (Le même original peut être partagé ailleurs, dans la Bibliothèque ou une autre discussion : l'accès reste alors.)
+        if (l?.own == true && db.locals().none { it.cid != cid && it.uri == l.uri }) try { ctx.contentResolver.releasePersistableUriPermission(Uri.parse(l.uri), Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
         File(dir, "$cid.hl").delete()
         db.removeLocal(cid)
         // Mon propre fichier : sa fiche part avec lui, et un retrait signé le fait disparaître aussi chez les autres
@@ -530,9 +640,10 @@ class Library(private val ctx: Context, private val core: MeshCore) {
         return null
     }
 
-    private fun onPiece(cid: String, i: Int, data: ByteArray, from: String) {
+    private fun onPiece(cid: String, i: Int, wire: ByteArray, from: String) {
         val d = active[cid] ?: return
         var finished = false
+        val data = unlock(cid, i.toString(), wire) ?: return
         val sum = Crypto.sha256(data) // hors du verrou : deux morceaux peuvent être vérifiés en même temps
         synchronized(d) {
             val hl = d.hl ?: return
@@ -576,7 +687,7 @@ class Library(private val ctx: Context, private val core: MeshCore) {
         db.saveLocal(l.copy(path = final.absolutePath, complete = true, bits = ByteArray(0)))
         progress.value = progress.value - cid
         announceHaveSoon()
-        fr.proximo.app.mesh.MeshService.instance?.messenger?.event("Bibliothèque : « ${d.item.title} » est sur ton téléphone" + speed(d))
+        fr.proximo.app.mesh.MeshService.instance?.messenger?.event((if (isChat(cid)) "Fichier reçu : « ${d.item.title} »" else "Bibliothèque : « ${d.item.title} » est sur ton téléphone") + speed(d))
     }
 
     // ---------- lecture pendant la réception ----------
@@ -873,11 +984,14 @@ class Library(private val ctx: Context, private val core: MeshCore) {
     private fun onHave(peerId: String, nc: Int, bin: ByteArray) {
         val all = (0 until bin.size / 16).map { Hex.enc(bin.copyOfRange(it * 16, it * 16 + 16)) }
         avail[peerId] = Avail(all.take(nc).toHashSet(), all.drop(nc).toHashSet())
+        // Un membre annonce qu'il a en entier un fichier que j'ai envoyé : je le note (« Récupéré »).
+        for (c in all.take(nc)) chatFiles[c]?.let { if (it.mine && peerId !in it.got && member(it, peerId)) putChat(it.copy(got = it.got + peerId)) }
         availTick.value++
     }
 
     /** Puis-je donner ce contenu à ce voisin ? */
     private fun canServe(cid: String, peerId: String): Boolean {
+        chatFiles[cid]?.let { return !it.inline && it.mid.isNotEmpty() && member(it, peerId) }
         val m = mod()
         if (m.isHidden(cid)) return false
         // Une fiche retirée par son auteur (ou repassée en privé) : je garde ma copie, mais je ne la redonne plus à personne.
@@ -930,16 +1044,18 @@ class Library(private val ctx: Context, private val core: MeshCore) {
             "hl?" -> scope.launch(serveDispatcher) {
                 if (!canServe(id, from)) return@launch
                 val hl = File(dir, "$id.hl").takeIf { it.exists() }?.readBytes() ?: return@launch
-                send(from, JSONObject().put("c", "hl").put("id", id), hl, if (hl.size > 600_000) Frame.FLAG_WIFI_ONLY else 0)
+                send(from, JSONObject().put("c", "hl").put("id", id), lock(id, "hl", hl), if (hl.size > 600_000) Frame.FLAG_WIFI_ONLY else 0)
             }
             "hl" -> {
                 val d = active[id] ?: return true
                 var lie = false
+                val list = unlock(id, "hl", bin) ?: return true
+                val good = list.isNotEmpty() && (chatFiles[id]?.let { ChatFile.idOf(it.key, list) } ?: Hex.enc(Crypto.sha256(list).copyOfRange(0, 16))) == id
                 synchronized(d) {
                     // L'identifiant du contenu est l'empreinte de cette liste : si elle colle, la liste est la vraie.
-                    if (d.hl == null && bin.isNotEmpty() && Hex.enc(Crypto.sha256(bin).copyOfRange(0, 16)) == id) {
-                        try { File(dir, "$id.hl").writeBytes(bin) } catch (_: Exception) {}
-                        if (bin.size == d.item.pieces * 32) d.hl = bin else lie = true
+                    if (d.hl == null && good) {
+                        try { File(dir, "$id.hl").writeBytes(list) } catch (_: Exception) {}
+                        if (list.size == d.item.pieces * 32) d.hl = list else lie = true
                     }
                 }
                 // La vraie liste n'a pas le nombre de morceaux de la fiche suivie : cette fiche est fausse.
@@ -985,7 +1101,7 @@ class Library(private val ctx: Context, private val core: MeshCore) {
         if (!hasPiece(cid, i)) { send(peerId, JSONObject().put("c", "no").put("id", cid).put("i", i)); return }
         // Frein : pas plus de 2 Mo d'avance dans la file d'un voisin (Bluetooth lent), 14 Mo par le Wi-Fi de secours.
         if (core.bulkBacklogOf(peerId) > core.bulkBudgetOf(peerId)) { send(peerId, JSONObject().put("c", "no").put("id", cid).put("i", i).put("why", "busy")); return }
-        val data = readPiece(l, item, i) ?: run { send(peerId, JSONObject().put("c", "no").put("id", cid).put("i", i).put("why", "gone")); return }
+        val data = readPiece(l, item, i)?.let { lock(cid, i.toString(), it) } ?: run { send(peerId, JSONObject().put("c", "no").put("id", cid).put("i", i).put("why", "gone")); return }
         if (core.hasWifiLink(peerId) || !item.bleOk) { send(peerId, JSONObject().put("c", "pc").put("id", cid).put("i", i), data, if (item.bleOk) 0 else Frame.FLAG_WIFI_ONLY); return }
         // Bluetooth seul : le morceau part en tranches de 24 Ko, une à la fois, pour que les messages passent entre deux
         // (sinon un texte attendait derrière tout le morceau).
@@ -1004,7 +1120,7 @@ class Library(private val ctx: Context, private val core: MeshCore) {
     private val slices = ConcurrentHashMap<String, Slices>()
     private fun onSlice(from: String, cid: String, i: Int, off: Int, total: Int, data: ByteArray) {
         val d = active[cid] ?: return
-        if (total <= 0 || total > d.item.pieceSize || off < 0 || off + data.size > total || data.isEmpty()) return
+        if (total <= 0 || total > d.item.pieceSize + 28 || off < 0 || off + data.size > total || data.isEmpty()) return
         val now = System.currentTimeMillis()
         slices.entries.removeAll { now - it.value.last > 180_000 }
         val k = "$from|$cid|$i"

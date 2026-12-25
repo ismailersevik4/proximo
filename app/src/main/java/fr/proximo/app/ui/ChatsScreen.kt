@@ -25,6 +25,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -39,7 +40,7 @@ import fr.proximo.app.core.Db
 import fr.proximo.app.core.Message
 
 @Composable
-fun ChatsScreen(onOpen: (String) -> Unit, onNewGroup: () -> Unit, onAdd: () -> Unit) {
+fun ChatsScreen(onOpen: (String) -> Unit, onNewGroup: () -> Unit, onAdd: () -> Unit, onBackup: () -> Unit = {}) {
     val chats by dbState(emptyList<ChatSummary>()) { it.chatSummaries() }
     val peers by peersState()
     val pendingIn by dbState(0) { it.contacts().count { c -> c.status == 2 && !c.blocked } }
@@ -62,6 +63,14 @@ fun ChatsScreen(onOpen: (String) -> Unit, onNewGroup: () -> Unit, onAdd: () -> U
             }
         }
         if (pendingIn > 0) Text("$pendingIn demande(s) de contact en attente — appuie sur le bouton +", color = Px.Warn, fontSize = 13.sp, modifier = Modifier.padding(20.dp, 4.dp))
+        // Rappel de sauvegarde, de temps en temps (« Plus tard » = dans 30 jours).
+        val store = androidx.compose.runtime.remember { fr.proximo.app.core.Settings.get(ctx) }
+        val storeTick by store.changes.collectAsState()
+        val nbContacts by dbState(0) { it.acceptedContacts().size }
+        if (androidx.compose.runtime.remember(storeTick, nbContacts) { backupDue(store, nbContacts) }) Column(Modifier.fillMaxWidth().padding(16.dp, 6.dp).background(Px.Card, RoundedCornerShape(14.dp)).padding(14.dp, 10.dp, 14.dp, 2.dp)) {
+            Text("🔐 Sauvegarde ton compte : si tu perds ce téléphone, tu retrouveras tes contacts et tes groupes.", color = Color.White, fontSize = 13.sp)
+            Row { androidx.compose.material3.TextButton(onClick = onBackup) { Text("Sauvegarder") }; androidx.compose.material3.TextButton(onClick = { store.backupLater = System.currentTimeMillis() + 30L * 86_400_000 }) { Text("Plus tard", color = Px.Muted) } }
+        }
         LazyColumn(Modifier.fillMaxSize()) {
             items(chats, key = { it.chat }) { c ->
                 val online = if (c.isGroup) null else peers.any { it.id == c.chat }
@@ -117,7 +126,7 @@ private fun ChatRow(c: ChatSummary, online: Boolean?, peers: List<fr.proximo.app
                     m == null -> if (isAll) "Parle à tous les téléphones autour de toi" else "Aucun message"
                     m.status == Message.PENDING && m.mine -> if (peers.isEmpty()) "⏳ En attente · personne à portée" else "⏳ En attente d'envoi"
                     else -> (if (m.mine) "Toi : " else "") + when (m.kind) {
-                        Message.PHOTO -> "📷 Photo"; Message.VOICE -> "🎤 Vocal · ${m.body}s"; Message.VIDEO -> "🎬 Vidéo · ${m.body}s"; Message.LOC -> "📍 Position partagée"; Message.POLL -> "📊 Sondage : " + m.body.lineSequence().first().removePrefix("📊 "); Message.SOS -> "🆘 SOS"; Message.WIZZ -> "👋 Wizz"; else -> fr.proximo.app.msg.Messenger.splitQuote(m.body)?.second ?: m.body
+                        Message.PHOTO -> "📷 Photo"; Message.VOICE -> "🎤 Vocal · ${m.body}s"; Message.VIDEO -> "🎬 Vidéo · ${m.body}s"; Message.LOC -> "📍 Position partagée"; Message.POLL -> "📊 Sondage : " + m.body.lineSequence().first().removePrefix("📊 "); Message.SOS -> "🆘 SOS"; Message.FILE -> fr.proximo.app.msg.Messenger.fileLine(m.body); Message.WIZZ -> "👋 Wizz"; else -> fr.proximo.app.msg.Messenger.splitQuote(m.body)?.second ?: m.body
                     }
                 }
                 Text(preview, color = if (m?.status == Message.PENDING && m.mine) Px.Warn else if (isAll) Px.AccentSoft else if (c.unread > 0) Color.White else Px.Muted, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))

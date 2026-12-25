@@ -67,7 +67,20 @@ fun AppRoot(activity: MainActivity) {
     val identity = remember { Identity.get(ctx) }
     var ready by remember { mutableStateOf(identity.isReady) }
 
-    if (!ready) { Onboarding(onDone = { name -> identity.name = name; ready = true; activity.requestPermissions() }); return }
+    val accountTick by fr.proximo.app.core.Settings.get(ctx).changes.collectAsState()
+    if (remember(accountTick) { fr.proximo.app.core.Settings.get(ctx).movedAt > 0 }) { MovedScreen(); return }
+    var restoring by rememberSaveable { mutableStateOf(false) }
+    // Récupération d'un compte coupée au milieu (appli fermée, batterie vide) : elle se termine toute seule ici.
+    val unfinished = remember { fr.proximo.app.core.Backup.pending(ctx) }
+    if (unfinished) {
+        LaunchedEffect(Unit) { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { try { fr.proximo.app.core.Backup.complete(ctx) } catch (e: Exception) { android.util.Log.e("Proximo", "fin de la récupération", e); fr.proximo.app.core.Backup.discard(ctx) }; fr.proximo.app.core.Backup.restart(ctx) } }
+        Box(Modifier.fillMaxSize().background(Px.Bg), contentAlignment = Alignment.Center) { Text("Mise en place de ton compte…", color = Color.White) }
+        return
+    }
+    // Reste d'une récupération abandonnée (elle contient les clés du compte) : effacé, sauf si elle est en cours.
+    if (!ready) LaunchedEffect(Unit) { if (fr.proximo.app.core.Move.state.value.step == fr.proximo.app.core.Move.Step.IDLE && fr.proximo.app.core.Backup.job.value == null) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { fr.proximo.app.core.Backup.discard(ctx) } }
+    if (!ready && restoring) { RestoreScreen(onBack = { restoring = false }); return }
+    if (!ready) { Onboarding(onRestore = { restoring = true }, onDone = { name -> identity.name = name; ready = true; activity.requestPermissions() }); return }
     if (!activity.permissionsOk) { PermissionsScreen(onAsk = { activity.requestPermissions() }, deniedOnce = activity.permissionsDeniedOnce, onSettings = { activity.openAppSettings() }); return }
     val settings = remember { fr.proximo.app.core.Settings.get(ctx) }
     var batteryStep by remember { mutableStateOf(!activity.batteryOk && !settings.batteryAsked) }
@@ -139,11 +152,13 @@ fun AppRoot(activity: MainActivity) {
         Box(Modifier.fillMaxSize().then(if (route == "libplay/{cid}") Modifier else Modifier.padding(pad).consumeWindowInsets(pad))) {
             NavHost(nav, startDestination = "radar") {
                 composable("radar") { RadarScreen(onOpenChat = { nav.navigate("chat/$it") }) }
-                composable("chats") { ChatsScreen(onOpen = { nav.navigate("chat/$it") }, onNewGroup = { nav.navigate("newgroup") }, onAdd = { nav.navigate("contacts") }) }
+                composable("chats") { ChatsScreen(onOpen = { nav.navigate("chat/$it") }, onNewGroup = { nav.navigate("newgroup") }, onAdd = { nav.navigate("contacts") }, onBackup = { nav.navigate("backup") }) }
                 composable("quartier") { QuartierScreen(onOpenChat = { nav.navigate("chat/$it") }, onOpenPage = { nav.navigate("page/$it") }, onOpenPost = { nav.navigate("post/$it") }, onEditMyPage = { nav.navigate("mypage") }, onModeration = { nav.navigate("moderation") }) }
                 composable("all") { ChatScreen(Db.ALL, onBack = null, onOpenContacts = { nav.navigate("contacts") }) }
-                composable("profile") { ProfileScreen(onContacts = { nav.navigate("contacts") }, onSettings = { nav.navigate("settings") }, onServer = { nav.navigate("server") }, onGames = { nav.navigate("games") }) }
-                composable("chat/{id}") { e -> ChatScreen(e.arguments?.getString("id") ?: Db.ALL, onBack = { nav.popBackStack() }, onOpenContacts = { nav.navigate("contacts") }, onGames = { nav.navigate("games/$it") }) }
+                composable("profile") { ProfileScreen(onContacts = { nav.navigate("contacts") }, onSettings = { nav.navigate("settings") }, onServer = { nav.navigate("server") }, onGames = { nav.navigate("games") }, onBackup = { nav.navigate("backup") }, onMove = { nav.navigate("move") }) }
+                composable("backup") { BackupScreen(onBack = { nav.popBackStack() }) }
+                composable("move") { MoveScreen(onBack = { nav.popBackStack() }) }
+                composable("chat/{id}") { e -> ChatScreen(e.arguments?.getString("id") ?: Db.ALL, onBack = { nav.popBackStack() }, onOpenContacts = { nav.navigate("contacts") }, onGames = { nav.navigate("games/$it") }, onPlay = { nav.navigate("libplay/$it") }) }
                 composable("contacts") { ContactsScreen(onBack = { nav.popBackStack() }, onOpenChat = { nav.navigate("chat/$it") }) }
                 composable("newgroup") { NewGroupScreen(onBack = { nav.popBackStack() }, onCreated = { nav.popBackStack(); nav.navigate("chat/$it") }) }
                 composable("settings") { SettingsScreen(onBack = { nav.popBackStack() }) }
@@ -162,7 +177,7 @@ fun AppRoot(activity: MainActivity) {
             }
             UpdateBanner(Modifier.align(Alignment.TopCenter))
             EventToast(Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp))
-            if (svc == null && (stopped || svcMissing)) Text(
+            if (svc == null && (stopped || svcMissing) && route != "move") Text(
                 if (stopped) "Réseau Proximo arrêté : rien ne part, rien n'arrive. Appuie ici pour le démarrer." else "Le réseau Proximo ne tourne pas. Appuie ici pour le démarrer.",
                 color = Color.White, fontSize = 14.sp, textAlign = TextAlign.Center,
                 modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().background(Px.Danger).clickable { MeshService.resume(ctx) }.padding(12.dp),
@@ -180,7 +195,7 @@ fun AppRoot(activity: MainActivity) {
 }
 
 @Composable
-fun Onboarding(onDone: (String) -> Unit) {
+fun Onboarding(onDone: (String) -> Unit, onRestore: () -> Unit = {}) {
     var name by rememberSaveable { mutableStateOf("") }
     Column(Modifier.fillMaxSize().background(Px.Bg).systemBarsPadding().imePadding().verticalScroll(rememberScrollState()).padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         Logo(120.dp)
@@ -193,8 +208,10 @@ fun Onboarding(onDone: (String) -> Unit) {
         OutlinedTextField(name, { if (it.length <= 24) name = it }, label = { Text("Pseudo") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         Spacer(Modifier.height(20.dp))
         Button(onClick = { onDone(name.trim()) }, enabled = name.trim().length >= 2, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text("Commencer", fontWeight = FontWeight.Bold) }
+        Spacer(Modifier.height(8.dp))
+        androidx.compose.material3.TextButton(onClick = onRestore) { Text("J'ai déjà un compte") }
         Spacer(Modifier.height(40.dp))
-        Text("Aucun compte, aucun numéro : tout reste sur ton téléphone.", color = Px.Muted, fontSize = 12.sp, textAlign = TextAlign.Center)
+        Text("Aucune inscription, aucun numéro : tout reste sur ton téléphone.", color = Px.Muted, fontSize = 12.sp, textAlign = TextAlign.Center)
     }
 }
 

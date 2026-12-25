@@ -46,6 +46,8 @@ class MeshService : Service() {
         createChannels(this)
         // Android peut refuser le premier plan (relance en arrière-plan sans exemption batterie) : on s'arrête proprement au lieu de planter.
         try { goForeground(NOTIF_ID, serviceNotification()) } catch (e: Exception) { android.util.Log.w("Proximo", "premier plan refusé", e); stopSelf(); return }
+        // Relance d'Android (alarme, redémarrage automatique) alors que le compte est parti ou part sur un autre téléphone.
+        if (Settings.get(this).movedAt > 0 || fr.proximo.app.core.Move.sending || !Identity.get(this).isReady) { stopSelf(); return }
         val me = Identity.get(this)
         val transports = ArrayList<Transport>()
         val holder = object : TransportListener {
@@ -224,7 +226,8 @@ class MeshService : Service() {
         val instance: MeshService? get() = running.value
 
         fun start(ctx: Context) {
-            if (!Identity.get(ctx).isReady || Settings.get(ctx).stoppedManually) return
+            // (Compte passé sur un autre téléphone, ou en train d'y passer : ici le réseau reste arrêté.)
+            if (!Identity.get(ctx).isReady || Settings.get(ctx).stoppedManually || Settings.get(ctx).movedAt > 0 || fr.proximo.app.core.Move.sending) return
             try { ContextCompat.startForegroundService(ctx, Intent(ctx, MeshService::class.java)) } catch (e: Exception) { android.util.Log.w("Proximo", "démarrage du service", e) }
         }
         fun stop(ctx: Context) { Settings.get(ctx).stoppedManually = true; ctx.stopService(Intent(ctx, MeshService::class.java)) }

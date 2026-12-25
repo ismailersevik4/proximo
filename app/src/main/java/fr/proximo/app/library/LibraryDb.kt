@@ -41,7 +41,7 @@ data class LibLocal(
 }
 
 /** Base à part de la Bibliothèque (library.db) : la messagerie et sa base ne changent pas. */
-class LibraryDb private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 2) {
+class LibraryDb private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 3) {
     val changes = MutableStateFlow(0L)
     fun bump() { changes.update { it + 1 } }
     /** Change seulement quand les fiches changent (pas à chaque fichier reçu) : les caches du catalogue s'appuient dessus. */
@@ -54,10 +54,26 @@ class LibraryDb private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "libra
         db.execSQL("CREATE INDEX idx_rec_kind ON records(kind, subject)")
         db.execSQL("CREATE TABLE local(cid TEXT PRIMARY KEY, path TEXT, uri TEXT, size INTEGER, pieces INTEGER, bits BLOB, complete INTEGER, added INTEGER, paused INTEGER DEFAULT 0)")
         db.execSQL("CREATE TABLE follows(author TEXT PRIMARY KEY, t INTEGER)")
+        db.execSQL(CHATFILES)
     }
     override fun onUpgrade(db: SQLiteDatabase, o: Int, n: Int) {
         if (o < 2) db.execSQL("CREATE TABLE IF NOT EXISTS follows(author TEXT PRIMARY KEY, t INTEGER)")
+        if (o < 3) db.execSQL(CHATFILES)
     }
+
+    // ---------- fichiers joints aux discussions ----------
+    fun chatFiles(): List<ChatFile> = q("SELECT cid, mid, chat, mine, name, mime, size, psize, pieces, ckey, secs, thumb, inl, author, aname, added, got FROM chatfiles") { c ->
+        ChatFile(c.getString(0), c.getString(1), c.getString(2), c.getInt(3) == 1, c.getString(4), c.getString(5), c.getLong(6), c.getInt(7), c.getInt(8), fr.proximo.app.core.B64.dec(c.getString(9)), c.getInt(10), c.getBlob(11),
+            c.getInt(12) == 1, c.getString(13), c.getString(14) ?: "", c.getLong(15), (c.getString(16) ?: "").split(',').filter { it.isNotEmpty() }.toSet())
+    }
+    fun saveChatFile(f: ChatFile) {
+        val cv = ContentValues().apply {
+            put("cid", f.cid); put("mid", f.mid); put("chat", f.chat); put("mine", if (f.mine) 1 else 0); put("name", f.name); put("mime", f.mime); put("size", f.size); put("psize", f.pieceSize); put("pieces", f.pieces)
+            put("ckey", fr.proximo.app.core.B64.enc(f.key)); put("secs", f.secs); put("thumb", f.thumb); put("inl", if (f.inline) 1 else 0); put("author", f.author); put("aname", f.authorName); put("added", f.added); put("got", f.got.joinToString(","))
+        }
+        writableDatabase.insertWithOnConflict("chatfiles", null, cv, SQLiteDatabase.CONFLICT_REPLACE); bump()
+    }
+    fun removeChatFile(cid: String) { writableDatabase.delete("chatfiles", "cid=?", arrayOf(cid)); bump() }
 
     // ---------- versions (pages, articles, commentaires) ----------
     /** (identifiant, heure) des versions d'une fiche de cet auteur. */
@@ -123,6 +139,7 @@ class LibraryDb private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "libra
 
     companion object {
         const val MAX_RECORDS = 20_000
+        private const val CHATFILES = "CREATE TABLE IF NOT EXISTS chatfiles(cid TEXT PRIMARY KEY, mid TEXT, chat TEXT, mine INTEGER, name TEXT, mime TEXT, size INTEGER, psize INTEGER, pieces INTEGER, ckey TEXT, secs INTEGER, thumb BLOB, inl INTEGER, author TEXT, aname TEXT, added INTEGER, got TEXT)"
         @Volatile private var inst: LibraryDb? = null
         fun get(ctx: Context): LibraryDb = inst ?: synchronized(this) { inst ?: LibraryDb(ctx.applicationContext).also { inst = it } }
     }

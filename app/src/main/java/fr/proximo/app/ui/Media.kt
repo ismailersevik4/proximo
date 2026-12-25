@@ -20,6 +20,12 @@ import kotlinx.coroutines.suspendCancellableCoroutine
  * light = liaison en Bluetooth seulement : 800 px et environ 80 Ko, pour qu'elle parte en quelques secondes.
  */
 object Photos {
+    fun isGif(ctx: Context, uri: Uri): Boolean = try { ctx.contentResolver.openInputStream(uri)?.use { s -> val b = ByteArray(4); s.read(b) == 4 && String(b, Charsets.ISO_8859_1) == "GIF8" } == true } catch (e: Exception) { false }
+    /** Le fichier tel quel s'il ne dépasse pas cette taille, sinon null. */
+    fun raw(ctx: Context, uri: Uri, max: Int): ByteArray? = try {
+        ctx.contentResolver.openInputStream(uri)?.use { s -> val bos = ByteArrayOutputStream(); val buf = ByteArray(65536); while (true) { val n = s.read(buf); if (n < 0) break; bos.write(buf, 0, n); if (bos.size() > max) return null }; bos.toByteArray() }
+    } catch (e: Exception) { null }
+
     fun compress(ctx: Context, uri: Uri, light: Boolean = false): ByteArray? = try {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }

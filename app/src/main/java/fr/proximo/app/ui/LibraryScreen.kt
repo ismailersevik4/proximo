@@ -332,6 +332,7 @@ fun LibraryDetail(cid: String, onBack: () -> Unit, onPlay: (String) -> Unit) {
             if (p != null) {
                 LinearProgressIndicator(progress = { p.have / maxOf(1, p.total).toFloat() }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp), color = Px.Accent, trackColor = Px.Card2)
                 Text("${p.sources} source(s)" + (if (p.bytesPerSec > 0) " · ${sizeText(p.bytesPerSec)}/s" else "") + (if (p.bytesPerSec > 0) " · reste ~${etaText((it.size * (p.total - p.have) / maxOf(1, p.total)) / p.bytesPerSec)}" else ""), color = Px.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+                BoxHint(p, it.size)
             }
             Spacer(Modifier.height(14.dp))
             val playable = it.isVideo || it.isAudio

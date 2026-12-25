@@ -76,6 +76,9 @@ class Identity private constructor(ctx: Context) {
         get() = prefs.getString("name", "") ?: ""
         set(v) { prefs.edit().putString("name", v.trim().take(24)).apply() }
 
+    /** Mes clés et mon pseudo, pour la sauvegarde du compte (toujours chiffrée). */
+    fun export(): JSONObject = JSONObject().put("sig", B64.enc(sigPriv)).put("dh", B64.enc(dhPriv)).put("name", name).put("created", prefs.getLong("created", 0L))
+
     val isReady: Boolean get() = name.isNotBlank()
     val shortCode: String get() = shortCodeOf(sigPub)
 
@@ -88,6 +91,20 @@ class Identity private constructor(ctx: Context) {
     companion object {
         @Volatile private var inst: Identity? = null
         fun get(ctx: Context): Identity = inst ?: synchronized(this) { inst ?: Identity(ctx.applicationContext).also { inst = it } }
+
+        /** Identifiant du compte contenu dans une sauvegarde (lance une erreur si les clés sont invalides). */
+        fun idFromExport(o: JSONObject): String {
+            val s = B64.dec(o.getString("sig")); val d = B64.dec(o.getString("dh"))
+            require(s.size == 32 && d.size == 32 && o.getString("name").isNotBlank()) { "clés invalides" }
+            return idOf(Crypto.signingPublic(s))
+        }
+        /** Ce téléphone prend ce compte. L'appli doit redémarrer juste après (les clés en mémoire sont encore les anciennes). */
+        @android.annotation.SuppressLint("ApplySharedPref")
+        fun import(ctx: Context, o: JSONObject) {
+            idFromExport(o)
+            check(ctx.getSharedPreferences("identity", Context.MODE_PRIVATE).edit().putString("sig", o.getString("sig")).putString("dh", o.getString("dh"))
+                .putString("name", o.getString("name").trim().take(24)).putLong("created", o.optLong("created")).commit()) { "écriture impossible" }
+        }
 
         fun idOf(sigPub: ByteArray): String = Hex.enc(Crypto.sha256(sigPub).copyOfRange(0, 8))
         fun idBytes(id: String): ByteArray = Hex.dec(id)

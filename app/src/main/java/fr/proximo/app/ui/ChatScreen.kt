@@ -34,7 +34,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
@@ -58,6 +60,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,6 +69,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -92,7 +96,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 @Composable
-fun ChatScreen(chat: String, onBack: (() -> Unit)?, onOpenContacts: () -> Unit, onGames: (String) -> Unit = {}) {
+fun ChatScreen(chat: String, onBack: (() -> Unit)?, onOpenContacts: () -> Unit, onGames: (String) -> Unit = {}, onPlay: (String) -> Unit = {}) {
     val ctx = LocalContext.current
     val svc by serviceState()
     val db = remember { Db.get(ctx) }
@@ -168,11 +172,34 @@ fun ChatScreen(chat: String, onBack: (() -> Unit)?, onOpenContacts: () -> Unit, 
     var firstScroll by remember(chat) { mutableStateOf(true) }
     LaunchedEffect(lastMid) {
         if (lastMid != null) { if (firstScroll) listState.scrollToItem(messages.size - 1) else listState.animateScrollToItem(messages.size - 1); firstScroll = false }
+        // La bulle d'un fichier grandit une fois sa fiche lue : on redescend jusqu'en bas.
+        if (messages.lastOrNull()?.kind == Message.FILE) { kotlinx.coroutines.delay(500); listState.scrollToItem(messages.size - 1, 100_000) }
     }
 
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) scope.launch { val b = withContext(Dispatchers.IO) { Photos.compress(ctx, uri, lightMedia()) }; if (b != null) svc?.messenger?.sendPhoto(chat, b) }
+        if (uri != null) scope.launch {
+            // Un GIF part tel quel, pour qu'il bouge encore : dans le message s'il est petit, sinon comme un fichier joint.
+            if (withContext(Dispatchers.IO) { Photos.isGif(ctx, uri) }) {
+                val g = withContext(Dispatchers.IO) { Photos.raw(ctx, uri, fr.proximo.app.library.ChatFile.INLINE_MAX) }
+                when { g != null -> svc?.messenger?.sendPhoto(chat, g); isAll -> svc?.messenger?.event("GIF trop lourd pour « Tout le monde » (0,9 Mo au maximum)"); else -> svc?.messenger?.sendGifFile(chat, uri) }
+                return@launch
+            }
+            val b = withContext(Dispatchers.IO) { Photos.compress(ctx, uri, lightMedia()) }; if (b != null) svc?.messenger?.sendPhoto(chat, b) else svc?.messenger?.event("Photo illisible")
+        }
     }
+    // Fichiers et vidéos sans limite de durée (discussions privées et groupes).
+    val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) svc?.messenger?.sendFile(chat, uri) }
+    val longFile = remember { File(ctx.cacheDir, "video-longue.mp4") }
+    val longUri = remember { FileProvider.getUriForFile(ctx, ctx.packageName + ".files", longFile) }
+    val captureLong = rememberLauncherForActivityResult(ActivityResultContracts.CaptureVideo()) { _ ->
+        // (Certains appareils photo répondent « annulé » alors que la vidéo est bien là : on regarde le fichier.)
+        if (longFile.length() > 0) {
+            val own = File(ctx.cacheDir, "Vidéo du ${java.text.SimpleDateFormat("d-MM HH'h'mm", java.util.Locale.FRANCE).format(java.util.Date())}-${System.currentTimeMillis() % 100000}.mp4")
+            if (longFile.renameTo(own)) svc?.messenger?.sendFile(chat, null, own) else svc?.messenger?.event("Vidéo illisible")
+        }
+    }
+    val askCameraLong = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> if (ok) { longFile.delete(); captureLong.launch(longUri) } else svc?.messenger?.event("Appareil photo refusé : autorise-le dans les réglages Android de Proximo") }
+    var emojis by remember { mutableStateOf(false) }
     val photoFile = remember { File(ctx.cacheDir, "photo.jpg") }
     val photoUri = remember { FileProvider.getUriForFile(ctx, ctx.packageName + ".files", photoFile) }
     val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
@@ -203,6 +230,9 @@ fun ChatScreen(chat: String, onBack: (() -> Unit)?, onOpenContacts: () -> Unit, 
     fun videoGuard(action: () -> Unit) {
         if (svc?.messenger?.canSendVideo(chat) == true) action() else svc?.messenger?.event("Vidéo impossible pour l'instant, le Bluetooth est trop lent" + (if (isAll || group != null) "" else svc?.p2p?.whyNot(chat)?.let { " et le Wi-Fi ne peut pas s'ouvrir : $it" } ?: "") + ". Envoie une photo ou un vocal.")
     }
+
+    var field by remember(chat) { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(text, androidx.compose.ui.text.TextRange(text.length))) }
+    androidx.activity.compose.BackHandler(emojis) { emojis = false }
 
     // Wizz (envoyé ou reçu) : la discussion tremble.
     val shake = remember { androidx.compose.animation.core.Animatable(0f) }
@@ -258,7 +288,7 @@ fun ChatScreen(chat: String, onBack: (() -> Unit)?, onOpenContacts: () -> Unit, 
                 Bubble(
                     m, showName = isAll || group != null, contactName = { id -> names[id] ?: peers.firstOrNull { it.id == id }?.name },
                     reactions = reactions[m.mid].orEmpty(), myReaction = myReactions[m.mid],
-                    onReply = { replyTo = m },
+                    onReply = { replyTo = m }, onPlay = onPlay,
                     onReact = { e -> svc?.messenger?.react(chat, m, e) },
                     // Expéditeur qui n'est pas dans mes contacts (« Tout le monde », groupe, inconnu) : on peut le bloquer d'ici.
                     onBlock = if (!m.mine && names[m.from] == null) ({ blockSender = m }) else null,
@@ -275,6 +305,9 @@ fun ChatScreen(chat: String, onBack: (() -> Unit)?, onOpenContacts: () -> Unit, 
         }
 
         // ---- barre de saisie ----
+        // Gros fichier en préparation (calcul des empreintes) : on montre que ça avance.
+        val adding = svc?.library?.adding?.collectAsState()?.value
+        if (adding != null) Text("Préparation de « ${adding.first} »… ${adding.second} %", color = Px.AccentSoft, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth().background(Px.Bar).padding(14.dp, 6.dp))
         // ---- réponse en cours ----
         replyTo?.let { r ->
             val who = if (r.mine) fr.proximo.app.core.Identity.get(ctx).name else names[r.from] ?: r.senderName.ifBlank { "?" }
@@ -298,13 +331,19 @@ fun ChatScreen(chat: String, onBack: (() -> Unit)?, onOpenContacts: () -> Unit, 
             }
         } else Row(Modifier.fillMaxWidth().background(Px.Bar).padding(8.dp, 8.dp, 8.dp, 10.dp), verticalAlignment = Alignment.CenterVertically) {
             var attach by remember { mutableStateOf(false) }
+            val focus = androidx.compose.ui.platform.LocalFocusManager.current
             Box {
-                RoundButton(Icons.Filled.Image, "Joindre", Px.Card, Px.Accent) { attach = true }
+                RoundButton(Icons.Filled.AttachFile, "Joindre", Px.Card, Px.Accent) { attach = true }
                 DropdownMenu(attach, { attach = false }) {
                     DropdownMenuItem(text = { Text("Prendre une photo") }, leadingIcon = { Icon(Icons.Filled.PhotoCamera, null) }, onClick = { attach = false; askCamera.launch(android.Manifest.permission.CAMERA) })
-                    DropdownMenuItem(text = { Text("Photo de la galerie") }, leadingIcon = { Icon(Icons.Filled.Image, null) }, onClick = { attach = false; pickImage.launch("image/*") })
-                    DropdownMenuItem(text = { Text("Filmer une vidéo (15 s)") }, leadingIcon = { Icon(Icons.Filled.Videocam, null) }, onClick = { attach = false; videoGuard { askCameraVideo.launch(android.Manifest.permission.CAMERA) } })
-                    DropdownMenuItem(text = { Text("Vidéo de la galerie (3,5 Mo max)") }, leadingIcon = { Icon(Icons.Filled.Videocam, null) }, onClick = { attach = false; videoGuard { pickVideo.launch("video/*") } })
+                    DropdownMenuItem(text = { Text("Photo ou GIF de la galerie") }, leadingIcon = { Icon(Icons.Filled.Image, null) }, onClick = { attach = false; pickImage.launch("image/*") })
+                    if (!isAll) {
+                        DropdownMenuItem(text = { Text("Fichier (PDF, musique, zip…)") }, leadingIcon = { Icon(Icons.Filled.AttachFile, null) }, onClick = { attach = false; pickFile.launch(arrayOf("*/*")) })
+                        DropdownMenuItem(text = { Text("Vidéo de la galerie") }, leadingIcon = { Icon(Icons.Filled.Videocam, null) }, onClick = { attach = false; pickFile.launch(arrayOf("video/*")) })
+                        DropdownMenuItem(text = { Text("Filmer une vidéo") }, leadingIcon = { Icon(Icons.Filled.Videocam, null) }, onClick = { attach = false; askCameraLong.launch(android.Manifest.permission.CAMERA) })
+                    }
+                    DropdownMenuItem(text = { Text(if (isAll) "Filmer une vidéo (15 s)" else "Filmer 15 s (part plus vite)") }, leadingIcon = { Icon(Icons.Filled.Videocam, null) }, onClick = { attach = false; videoGuard { askCameraVideo.launch(android.Manifest.permission.CAMERA) } })
+                    if (isAll) DropdownMenuItem(text = { Text("Vidéo de la galerie (3,5 Mo max)") }, leadingIcon = { Icon(Icons.Filled.Videocam, null) }, onClick = { attach = false; videoGuard { pickVideo.launch("video/*") } })
                     DropdownMenuItem(text = { Text("Ma position") }, leadingIcon = { Icon(Icons.Filled.Place, null) }, onClick = {
                         attach = false
                         if (!Locations.allowed(ctx)) askLocation.launch(android.Manifest.permission.ACCESS_FINE_LOCATION)
@@ -316,8 +355,11 @@ fun ChatScreen(chat: String, onBack: (() -> Unit)?, onOpenContacts: () -> Unit, 
                 }
             }
             Spacer(Modifier.width(6.dp))
+            // Le curseur est suivi ici, pour poser un emoji au bon endroit ; le texte lui-même reste « text » (brouillon, réponse…).
+            if (field.text != text) field = androidx.compose.ui.text.input.TextFieldValue(text, androidx.compose.ui.text.TextRange(text.length))
             OutlinedTextField(
-                text, { text = it }, modifier = Modifier.weight(1f), placeholder = { Text(if (recording) "Parle… relâche pour envoyer" else "Message…", color = Px.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                field, { field = it; text = it.text }, modifier = Modifier.weight(1f).onFocusChanged { if (it.isFocused) emojis = false },
+                leadingIcon = { IconButton(onClick = { if (!emojis) focus.clearFocus(); emojis = !emojis }) { Icon(Icons.Filled.EmojiEmotions, if (emojis) "Fermer les emojis" else "Emojis", tint = if (emojis) Px.Accent else Px.Muted) } }, placeholder = { Text(if (recording) "Parle… relâche pour envoyer" else "Message…", color = Px.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 singleLine = false, maxLines = 4, shape = RoundedCornerShape(22.dp),
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Default),
                 colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Px.Card, unfocusedContainerColor = Px.Card, focusedBorderColor = Px.Accent, unfocusedBorderColor = Px.Card2, cursorColor = Px.Accent, focusedTextColor = Color.White, unfocusedTextColor = Color.White),
@@ -357,6 +399,18 @@ fun ChatScreen(chat: String, onBack: (() -> Unit)?, onOpenContacts: () -> Unit, 
                 }
             }
         }
+        if (emojis && contact?.blocked != true) EmojiPanel(
+            onPick = { e ->
+                val a = field.selection.min; val b = field.selection.max; val t = text.substring(0, a) + e + text.substring(b)
+                field = androidx.compose.ui.text.input.TextFieldValue(t, androidx.compose.ui.text.TextRange(a + e.length)); text = t
+            },
+            onErase = {
+                val a = field.selection.min; val b = field.selection.max
+                // Un emoji peut faire plusieurs caractères : on l'enlève en entier.
+                val from = if (a < b) a else android.icu.text.BreakIterator.getCharacterInstance().run { setText(text); if (a > 0) preceding(a) else 0 }
+                val t = text.removeRange(from, b); field = androidx.compose.ui.text.input.TextFieldValue(t, androidx.compose.ui.text.TextRange(from)); text = t
+            },
+        )
     }
 
     if (clearDialog) {
@@ -461,7 +515,7 @@ private fun DaySeparator(day: String) {
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun Bubble(m: Message, showName: Boolean, contactName: (String) -> String?, reactions: List<String> = emptyList(), myReaction: String? = null, onReply: () -> Unit = {}, onReact: (String) -> Unit = {}, onBlock: (() -> Unit)? = null) {
+private fun Bubble(m: Message, showName: Boolean, contactName: (String) -> String?, reactions: List<String> = emptyList(), myReaction: String? = null, onReply: () -> Unit = {}, onReact: (String) -> Unit = {}, onBlock: (() -> Unit)? = null, onPlay: (String) -> Unit = {}) {
     val ctx = LocalContext.current
     if (m.kind == Message.SYS) { Box(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.Center) { Text(m.body, color = Px.Muted, fontSize = 12.sp) }; return }
     val isSos = m.kind == Message.SOS
@@ -500,9 +554,10 @@ private fun Bubble(m: Message, showName: Boolean, contactName: (String) -> Strin
             when (m.kind) {
                 Message.PHOTO -> m.file?.let { AsyncImage(File(it), "Photo", modifier = Modifier.fillMaxWidth().height(200.dp).background(Px.Card, RoundedCornerShape(12.dp)).combinedClickable(onLongClick = { menu = true }) {
                     val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".files", File(it))
-                    openSafely(ctx, Intent(Intent.ACTION_VIEW).setDataAndType(uri, "image/jpeg").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                    openSafely(ctx, Intent(Intent.ACTION_VIEW).setDataAndType(uri, if (it.endsWith(".gif")) "image/gif" else "image/jpeg").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
                 }) }
                 Message.VOICE -> VoiceRow(m)
+                Message.FILE -> FileContent(m, onPlay) { menu = true }
                 Message.VIDEO -> m.file?.let { path ->
                     val thumb by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(null, path) { value = withContext(Dispatchers.IO) { Videos.thumbnail(path) } }
                     Box(Modifier.fillMaxWidth().height(200.dp).background(Px.Card, RoundedCornerShape(12.dp)).combinedClickable(onLongClick = { menu = true }) {
@@ -599,7 +654,7 @@ private fun MessageDetails(m: Message, contactName: (String) -> String?, onClose
         if (!m.mine && m.received > 0) add("Reçu : " + fullStamp(m.received) + if (m.late) "  (en retard)" else "")
         if (!m.mine) add("De : " + (contactName(m.from) ?: m.senderName.ifEmpty { "Inconnu" }))
         add("Chemin : " + m.route.ifEmpty { if (m.mine) when (m.status) { Message.READ -> "lu"; Message.DELIVERED -> "reçu"; Message.RELAYED -> "relayé"; Message.FAILED -> "échec"; else -> "en attente" } else "direct" })
-        add("Type : " + when (m.kind) { Message.PHOTO -> "photo"; Message.VOICE -> "vocal (${m.body} s)"; Message.VIDEO -> "vidéo (${m.body} s)"; Message.LOC -> "position"; Message.SOS -> "SOS"; Message.WIZZ -> "wizz"; Message.POLL -> "sondage"; else -> "texte" })
+        add("Type : " + when (m.kind) { Message.PHOTO -> "photo"; Message.VOICE -> "vocal (${m.body} s)"; Message.VIDEO -> "vidéo (${m.body} s)"; Message.LOC -> "position"; Message.SOS -> "SOS"; Message.WIZZ -> "wizz"; Message.POLL -> "sondage"; Message.FILE -> "fichier"; else -> "texte" })
         m.file?.let { f -> val size = File(f).length(); if (size > 0) add("Taille : " + if (size > 1_000_000) "${size / 1_000_000} Mo" else "${size / 1000} Ko") }
     }
     AlertDialog(

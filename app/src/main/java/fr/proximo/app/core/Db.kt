@@ -42,6 +42,8 @@ data class Message(
         const val GAME = "game"
         /** Sondage : la question et les réponses ; chaque vote est une réaction chiffre (1️⃣, 2️⃣…) sur ce message. */
         const val POLL = "poll"
+        /** Fichier joint (PDF, musique, vidéo longue…) : son contenu est suivi par la Bibliothèque (ChatFile), pas par « file ». */
+        const val FILE = "file"
     }
 }
 
@@ -139,6 +141,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "proximo.db",
     fun touchContact(id: String) { writableDatabase.execSQL("UPDATE contacts SET last_seen=? WHERE id=?", arrayOf(System.currentTimeMillis(), id)) }
     fun renameContact(id: String, name: String) { writableDatabase.execSQL("UPDATE contacts SET name=? WHERE id=?", arrayOf(name, id)); bump() }
     fun deleteContact(id: String) {
+        deletions++
         deleteFilesOf(id)
         writableDatabase.delete("contacts", "id=?", arrayOf(id)); writableDatabase.delete("messages", "chat=?", arrayOf(id)); bump()
     }
@@ -200,7 +203,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "proximo.db",
         }
         writableDatabase.insertWithOnConflict("groups", null, cv, SQLiteDatabase.CONFLICT_REPLACE); bump()
     }
-    fun deleteGroup(id: String) { deleteFilesOf(id); writableDatabase.delete("groups", "id=?", arrayOf(id)); writableDatabase.delete("messages", "chat=?", arrayOf(id)); bump() }
+    fun deleteGroup(id: String) { deletions++; deleteFilesOf(id); writableDatabase.delete("groups", "id=?", arrayOf(id)); writableDatabase.delete("messages", "chat=?", arrayOf(id)); bump() }
 
     // ---------- messages ----------
     fun messages(chat: String, limit: Int = 500): List<Message> =
@@ -230,12 +233,16 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "proximo.db",
         if (n > 0) bump() // rien à marquer : on ne fait pas relire tous les écrans pour rien
     }
     fun unreadTotal(): Int = q("SELECT COUNT(*) FROM messages WHERE read=0 AND mine=0") { it.getInt(0) }.firstOrNull() ?: 0
+    /** Augmente à chaque suppression de messages : la Bibliothèque sait quand ranger les fichiers joints. */
+    @Volatile var deletions = 0L; private set
     fun deleteMessage(mid: String) {
+        deletions++
         message(mid)?.file?.let { java.io.File(it).delete() }
         writableDatabase.delete("reactions", "mid=?", arrayOf(mid))
         writableDatabase.delete("messages", "mid=?", arrayOf(mid)); bump()
     }
     fun clearChat(chat: String) {
+        deletions++
         for (f in q("SELECT file FROM messages WHERE chat=? AND file IS NOT NULL", chat) { it.getString(0) }) java.io.File(f).delete()
         writableDatabase.delete("reactions", "chat=?", arrayOf(chat))
         writableDatabase.delete("messages", "chat=?", arrayOf(chat)); bump()

@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
 import android.media.AudioManager
+import android.net.Uri
 import android.media.MediaPlayer
 import android.media.ToneGenerator
 import android.util.Log
@@ -78,11 +79,13 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
         }
         /** Aperçu d'un message sur une ligne (pour une réponse ou une réaction). */
         fun previewOf(m: Message): String = when (m.kind) {
-            Message.PHOTO -> "📷 Photo"; Message.VOICE -> "🎤 Vocal"; Message.VIDEO -> "🎬 Vidéo"; Message.LOC -> "📍 Position"; Message.SOS -> "🆘 SOS"; Message.WIZZ -> "👋 Wizz"; Message.POLL -> "📊 " + m.body.lineSequence().first().removePrefix("📊 "); Message.GAME -> "🎮 Jeu"
+            Message.PHOTO -> "📷 Photo"; Message.VOICE -> "🎤 Vocal"; Message.VIDEO -> "🎬 Vidéo"; Message.LOC -> "📍 Position"; Message.SOS -> "🆘 SOS"; Message.WIZZ -> "👋 Wizz"; Message.FILE -> fileLine(m.body); Message.POLL -> "📊 " + m.body.lineSequence().first().removePrefix("📊 "); Message.GAME -> "🎮 Jeu"
             else -> (splitQuote(m.body)?.second ?: m.body).replace('\n', ' ').trim()
         }.let { if (it.length > 70) cut(it, 70) + "…" else it }
         /** Coupe un texte sans casser un émoji en deux. */
         fun cut(s: String, n: Int): String { if (s.length <= n) return s; val t = s.take(n); return if (t.isNotEmpty() && Character.isHighSurrogate(t.last())) t.dropLast(1) else t }
+        /** « 📎 rapport.pdf (1,2 Mo) » : première ligne d'un message avec fichier (la suite ne sert qu'aux anciennes versions). */
+        fun fileLine(body: String): String = body.lineSequence().first()
         /** Première ligne d'un message qui répond à un autre : « ↪ Nom : aperçu ». */
         fun quoteLine(name: String, m: Message): String = "↪ $name : ${previewOf(m)}"
         /** (ligne citée, texte) si ce message est une réponse, sinon null. */
@@ -129,6 +132,27 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
     fun notifyGame(title: String, text: String, gameId: String) = notify(title, text, "game:$gameId", false)
     fun sendPhoto(chat: String, jpeg: ByteArray) = sendMessage(chat, Message.PHOTO, "", jpeg)
     fun sendVoice(chat: String, audio: ByteArray, seconds: Int) = sendMessage(chat, Message.VOICE, seconds.toString(), audio)
+    /**
+     * Joindre un fichier (discussion privée ou groupe) : [uri] choisi sur le téléphone, ou [own] fabriqué par Proximo.
+     * Petit, il part dans le message ; gros, le message porte sa clé et les morceaux suivent dès que l'autre est à portée.
+     */
+    fun sendFile(chat: String, uri: Uri?, own: File? = null) {
+        val lib = MeshService.instance?.library ?: return
+        if (chat == Db.ALL) { event("Dans « Tout le monde », partage tes fichiers avec la Bibliothèque"); return }
+        scope.launch {
+            try {
+                val (f, blob) = lib.prepareChatFile(chat, uri, own)
+                sendMessageNow(chat, Message.FILE, f.body(), blob, 0, Frame.DEFAULT_TTL, fileCid = f.cid)
+            } catch (e: Throwable) { Log.w(tag, "fichier joint", e); event("Envoi impossible : ${if (e is OutOfMemoryError) "mémoire insuffisante" else e.message}") }
+        }
+    }
+    /** GIF trop gros pour le message : copié dans l'appli (la galerie ne donne qu'un accès passager), puis envoyé en fichier. */
+    fun sendGifFile(chat: String, uri: Uri) {
+        scope.launch {
+            val f = File(ctx.cacheDir, "Animation-${System.currentTimeMillis() % 100000}.gif")
+            try { ctx.contentResolver.openInputStream(uri)?.use { i -> f.outputStream().use { o -> i.copyTo(o) } }; sendFile(chat, null, f) } catch (e: Exception) { f.delete(); event("GIF illisible") }
+        }
+    }
     /** Vidéo courte : uniquement par Wi-Fi direct, un seul relais au maximum. */
     fun sendVideo(chat: String, mp4: ByteArray, seconds: Int) = sendMessage(chat, Message.VIDEO, seconds.toString(), mp4, flags = Frame.FLAG_WIFI_ONLY, ttl = 1) // ttl 1 = un seul relais (2 en permettait deux)
 
@@ -240,7 +264,7 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
     }
 
     /** Rend faux si le message n'a pas pu être fabriqué (contact inconnu). « time » = l'heure signée dans le message. */
-    private fun sendMessageNow(chat: String, kind: String, body: String, blob: ByteArray?, flags: Int, ttl: Int, time: Long = System.currentTimeMillis()): Boolean {
+    private fun sendMessageNow(chat: String, kind: String, body: String, blob: ByteArray?, flags: Int, ttl: Int, time: Long = System.currentTimeMillis(), fileCid: String? = null): Boolean {
         val fid = Frame.newId()
         val mid = Hex.enc(fid)
         // Un contact passe toujours avant un groupe : une discussion privée ne peut jamais partir vers un groupe du même identifiant.
@@ -267,7 +291,8 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
                 Frame(Frame.DM, ttl, 0, flags, fid, core.myIdBytes(), to, Crypto.sealFor(c.dhPub, inner, fid + core.myIdBytes() + to))
             }
         }
-        val file = if (kind == Message.GAME) null else blob?.let { saveBlob(mid, kind, it) }
+        val file = if (kind == Message.GAME || kind == Message.FILE) null else blob?.let { saveBlob(mid, kind, it) }
+        if (fileCid != null) MeshService.instance?.library?.attach(fileCid, mid)
         // L'invitation de groupe est une trame technique : elle ne s'affiche pas comme un message (elle montrait la clé du groupe en clair).
         if (kind != GINV && kind != GBYE && kind != Message.REACT && kind != Message.GAME) db.saveMessage(Message(mid, chat, me.id, true, kind, body, file, time, Message.PENDING, true, ""))
         frame?.let { core.send(it) }
@@ -331,8 +356,9 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
         return pub.takeIf { it.size == 32 && Identity.idOf(it) == from }
     }
 
+    private fun isGif(b: ByteArray) = b.size > 6 && String(b, 0, 4, Charsets.ISO_8859_1) == "GIF8"
     private fun saveBlob(mid: String, kind: String, blob: ByteArray): String {
-        val ext = when (kind) { Message.PHOTO -> "jpg"; Message.VOICE -> "m4a"; Message.VIDEO -> "mp4"; else -> "bin" }
+        val ext = when (kind) { Message.PHOTO -> if (isGif(blob)) "gif" else "jpg"; Message.VOICE -> "m4a"; Message.VIDEO -> "mp4"; else -> "bin" }
         val f = File(mediaDir, "$mid.$ext"); f.writeBytes(blob); return f.absolutePath
     }
 
@@ -551,6 +577,14 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
                 val m = db.message(mid) ?: return@launch
                 if (!m.mine || m.status != Message.FAILED) return@launch
                 if (m.kind == Message.WIZZ || m.kind == Message.SOS) { event("Un ancien SOS ou wizz ne se renvoie pas : refais-le"); return@launch }
+                if (m.kind == Message.FILE) {
+                    val lib = MeshService.instance?.library ?: return@launch
+                    val f = lib.chatFile(mid); val again = f?.let { lib.repack(it) }
+                    if (f == null || again == null) { event("Renvoi impossible : le fichier n'est plus sur ce téléphone"); return@launch }
+                    if (db.group(m.chat) == null && db.contact(m.chat) == null) { event("Renvoi impossible : ce contact n'existe plus"); return@launch }
+                    if (sendMessageNow(m.chat, m.kind, m.body, again, 0, Frame.DEFAULT_TTL, fileCid = f.cid)) db.deleteMessage(mid)
+                    return@launch
+                }
                 val blob = m.file?.let { java.io.File(it).takeIf { f -> f.exists() }?.readBytes() }
                 if (m.chat != Db.ALL && db.group(m.chat) == null && db.contact(m.chat) == null) { event("Renvoi impossible : ce contact n'existe plus"); return@launch }
                 if (m.kind in setOf(Message.PHOTO, Message.VOICE, Message.VIDEO) && blob == null) { event("Renvoi impossible : le fichier n'est plus sur ce téléphone"); return@launch }
@@ -873,7 +907,13 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
         if (kind == Message.REACT) { onReaction(chat, from, senderName, body, inn.json.optLong("t", System.currentTimeMillis())); return }
         // Un coup de jeu va à sa partie (jamais dans « Tout le monde »).
         if (kind == Message.GAME) { if (chat != Db.ALL) inn.blob?.let { fr.proximo.app.mesh.MeshService.instance?.games?.onMessage(chat, from, senderName, it) }; return }
-        val file = inn.blob?.let { saveBlob(mid, kind, it) }
+        // Fichier joint : sa fiche va à la Bibliothèque (discussions privées et groupes seulement) ; une fausse fiche est ignorée.
+        if (kind == Message.FILE) {
+            val lib = MeshService.instance?.library ?: return
+            val auto = !settings.relayMode && (db.contact(from)?.accepted == true || db.group(chat) != null)
+            if (chat == Db.ALL || inn.blob?.let { lib.onChatFile(it, mid, chat, from, senderName, auto) } != true) return
+        }
+        val file = if (kind == Message.FILE) null else inn.blob?.let { saveBlob(mid, kind, it) }
         val isOpen = isShowing(chat)
         val route = if (f.hops == 0) "direct" else "${f.hops} saut(s)"
         val now = System.currentTimeMillis()
@@ -888,7 +928,7 @@ class Messenger(private val ctx: Context, private val core: MeshCore) {
         if (isOpen && chat == from) sendRead(chat, listOf(mid))
         if (kind == Message.WIZZ) { onWizz(chat, from, senderName, now - sentAt, isOpen); return }
         val preview = when (kind) {
-            Message.PHOTO -> "📷 Photo"; Message.VOICE -> "🎤 Vocal (${body}s)"; Message.VIDEO -> "🎬 Vidéo (${body}s)"; Message.LOC -> "📍 Position"; Message.SOS -> "🆘 SOS"; Message.POLL -> "📊 Sondage : " + body.lineSequence().first().removePrefix("📊 "); else -> body
+            Message.PHOTO -> "📷 Photo"; Message.VOICE -> "🎤 Vocal (${body}s)"; Message.VIDEO -> "🎬 Vidéo (${body}s)"; Message.LOC -> "📍 Position"; Message.SOS -> "🆘 SOS"; Message.FILE -> fileLine(body); Message.POLL -> "📊 Sondage : " + body.lineSequence().first().removePrefix("📊 "); else -> body
         }
         val title = if (chat == Db.ALL) "$senderName · Tout le monde" else if (db.group(chat) != null) "$senderName · ${db.group(chat)?.name}" else senderName
         if (kind != Message.SOS && !isOpen) notify(if (late) "$title · écrit le ${java.text.SimpleDateFormat("d MMM HH:mm", java.util.Locale.FRANCE).format(java.util.Date(sentAt))}" else title, preview, chat, false)

@@ -202,7 +202,7 @@ private fun VlcBody(lib: Library, item: LibItem, onBack: () -> Unit) {
             if (f == null) { toast("Pas de sous-titres dans ce fichier (formats : SRT, ASS, SSA, VTT, SUB, ou un .zip qui en contient)"); return@launch }
             subsTick++
             useSubFile(f, f.nameWithoutExtension)
-            shareSub = f
+            if (!lib.isChat(item.cid)) shareSub = f // une vidéo privée ne donne pas de sous-titres publics
         }
     }
 
