@@ -93,6 +93,8 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
         var other = ""
         /** Mon petit Wi-Fi (je suis le centre), et s'il est vraiment ouvert. */
         @Volatile var owner = false; @Volatile var up = false
+        /** Ouvert en 2,4 GHz : moins rapide que le 5 GHz, mais porte plus loin et passe mieux les murs. */
+        var low = false
         /** Codes tirés de ma clé de rendez-vous : mes autres contacts peuvent le trouver et le rejoindre. */
         @Volatile var open = balise
         /** Invitations en cours vers d'autres voisins. */
@@ -276,7 +278,7 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
                     // Sans Bluetooth, le rouvrir serait long : il reste ouvert plus longtemps. Un membre suit le centre : il ne part pas avant lui.
                     val ble = if (s.owner) s.links.keys.all { core.hasBleLink(it) } else core.hasBleLink(s.peer)
                     val idle = if (ble) IDLE_MS else if (saver) 90_000L else if (s.owner) 240_000L else 300_000L
-                    if (now - s.lastUse > idle && !callBusy()) { P2pLog.add("plus utilisé : fermeture"); end(s, null) }
+                    if (now - s.lastUse > idle && !callBusy()) { P2pLog.add("plus utilisé : fermeture"); nearTried = false; end(s, null) }
                     else if (s.owner) handOver(s, now)
                 } else if (!s.balise && now - s.started > TOTAL_MS) fail(s, "ça a pris trop de temps")
             }
@@ -599,6 +601,8 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
 
     private fun launchGroup(s: Session) {
         val step = s.step
+        // Tout juste à portée du Bluetooth : le 5 GHz risque de ne pas aller jusqu'à lui.
+        s.low = (core.peer(s.peer)?.rssi ?: 0) in -127..-88
         createGroup(s) { ok ->
             if (session !== s || s.step != step || s.linked) return@createGroup
             if (!ok) { if (s.iAsked) swap(s) else fail(s, null); return@createGroup }
@@ -676,7 +680,10 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
         fun attempt(n: Int) {
             if (!alive()) return
             try {
-                val cfg = WifiP2pConfig.Builder().setNetworkName(s.ssid).setPassphrase(s.pass).build()
+                val b = WifiP2pConfig.Builder().setNetworkName(s.ssid).setPassphrase(s.pass)
+                // (Si le téléphone refuse le 2,4 GHz, relié à une box en 5 GHz par exemple, Android choisit.)
+                if (s.low && n == 1) b.setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_2GHZ)
+                val cfg = b.build()
                 m.createGroup(ch, cfg, object : WifiP2pManager.ActionListener {
                     override fun onSuccess() { poll() }
                     override fun onFailure(reason: Int) {
@@ -843,6 +850,7 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
     /** Un membre est parti. Le petit Wi-Fi continue pour les autres ; il se ferme avec le dernier, ou avec le centre. */
     private fun lost(s: Session, l: Link) {
         if (session !== s || !s.links.remove(l.peer, l)) return
+        nearTried = true // la liaison est tombée toute seule : il s'éloigne peut-être, le prochain petit Wi-Fi sera en 2,4 GHz
         s.ports.remove(l.peer)
         gone(s, l.peer)
         if (s.links.isEmpty() || (!s.owner && l.peer == s.peer)) end(s, null)
@@ -925,7 +933,7 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
             if (tell(p, JSONObject().put("c", "rk").put("k", B64.enc(myKey())).put("got", if (db.kv(RK + p) != null) 1 else 0))) rkTold[p] = Told(now, (t?.n ?: 0) + 1, t?.got == true)
         }
         val btOff = !bluetoothOn()
-        if (!btOff) btOffSince = 0L else if (btOffSince == 0L) btOffSince = now
+        if (!btOff) btOffSince = 0L else if (btOffSince == 0L) { btOffSince = now; nearTried = false }
         if (!ready || reserved() != null || now < rdvPause || callBusy() || closing) { session?.let { if (it.balise && !it.linked && !closing) end(it, null) }; return }
         val s = session
         if (s != null && ((!s.linked && !s.balise) || s.invites.isNotEmpty())) return // une liaison s'ouvre
@@ -965,8 +973,11 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
         }
         if (Rendezvous.host(st, friends, now)) {
             val gives = friends.any { it.wants || it.relay }
-            if (s == null) { if (now >= baliseRetry) openBalise(gives) } else if (s.gives != gives && now - s.started > 12_000) end(s, null)
-        } else if (s != null && now - s.started > 20_000) end(s, null)
+            // Bluetooth allumé mais trop loin : 2,4 GHz. Bluetooth éteint : Android choisit d'abord (vite, s'il est à côté), puis 2,4 GHz si personne n'est venu en 40 s.
+            // (Après une ouverture ratée, une fois sur deux sans l'imposer.)
+            val low = (!btOff || nearTried) && baliseFails % 2 == 0
+            if (s == null) { if (now >= baliseRetry) openBalise(gives, low) } else if (!s.low && now - s.started > 40_000) { nearTried = true; end(s, null) } else if (s.gives != gives && now - s.started > 12_000) end(s, null)
+        } else if (s != null && now - s.started > 20_000) { nearTried = true; end(s, null) }
         look()
     }
     private fun st(btOff: Boolean, now: Long, canScan: Boolean, s: Session?) = Rendezvous.State(myId, btOff, if (btOff) now - btOffSince else 0L, canScan = canScan, saver = saver, front = fr.proximo.app.MainActivity.isForeground,
@@ -981,10 +992,13 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
 
     @Volatile private var baliseRetry = 0L
     private var baliseFails = 0
+    /** Personne n'est venu dans mon petit Wi-Fi rapide, ou la liaison est tombée : le contact est sans doute loin. */
+    @Volatile private var nearTried = false
     /** Ouvre mon petit Wi-Fi et attend qu'un contact vienne. */
-    private fun openBalise(gives: Boolean) {
+    private fun openBalise(gives: Boolean, low: Boolean) {
         val k = myKey()
         val s = Session(Hex.enc(Crypto.random(8)), "", RDV, iAsked = false, balise = true, gives = gives)
+        s.low = low
         s.ssid = Rendezvous.name(k, gives); s.pass = Rendezvous.pass(k)
         session = s
         prepare(s) {
@@ -1013,6 +1027,7 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
         if (session !== s) return
         if (s.rdv) { rdvFailed(s, why); return }
         P2pLog.add("échec : ${why ?: "sans détail"}")
+        nearTried = true
         // Il devait créer le Wi-Fi à ma place et n'y arrive pas : je le fais moi-même, comme d'habitude.
         if (s.gaveUp && localProblem() == null) {
             failures[s.peer] = 1

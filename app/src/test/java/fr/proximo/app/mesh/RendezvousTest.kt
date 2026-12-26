@@ -25,13 +25,13 @@ import java.util.concurrent.CopyOnWriteArrayList
 @Implements(WifiP2pManager::class)
 class FakeP2p {
     class Net(val pass: String, val host: String)
-    companion object { val air = ConcurrentHashMap<String, Net>(); var broken = false }
+    companion object { val air = ConcurrentHashMap<String, Net>(); var broken = false; var no24 = false; @Volatile var band = -1 }
     var addr = "127.0.0.1"
     @Volatile var ssid: String? = null; @Volatile var owner = false
     @Implementation fun initialize(c: Context, l: Looper, x: WifiP2pManager.ChannelListener?): WifiP2pManager.Channel = Shadow.newInstanceOf(WifiP2pManager.Channel::class.java)
     @Implementation fun requestGroupInfo(c: WifiP2pManager.Channel, l: WifiP2pManager.GroupInfoListener) { val n = ssid; l.onGroupInfoAvailable(if (n == null) null else WifiP2pGroup().also { g ->
         WifiP2pGroup::class.java.getDeclaredField("mNetworkName").apply { isAccessible = true }.set(g, n); WifiP2pGroup::class.java.getMethod("setIsGroupOwner", Boolean::class.javaPrimitiveType).invoke(g, owner) }) }
-    @Implementation fun createGroup(c: WifiP2pManager.Channel, cfg: WifiP2pConfig, l: WifiP2pManager.ActionListener?) { if (broken) { l?.onFailure(0); return }; ssid = cfg.networkName; owner = true; air[cfg.networkName!!] = Net(cfg.passphrase!!, addr); l?.onSuccess() }
+    @Implementation fun createGroup(c: WifiP2pManager.Channel, cfg: WifiP2pConfig, l: WifiP2pManager.ActionListener?) { if (broken || (no24 && cfg.groupOwnerBand == WifiP2pConfig.GROUP_OWNER_BAND_2GHZ)) { l?.onFailure(0); return }; band = cfg.groupOwnerBand; ssid = cfg.networkName; owner = true; air[cfg.networkName!!] = Net(cfg.passphrase!!, addr); l?.onSuccess() }
     @Implementation fun connect(c: WifiP2pManager.Channel, cfg: WifiP2pConfig, l: WifiP2pManager.ActionListener?) { val n = air[cfg.networkName!!]; if (n != null && n.pass == cfg.passphrase) { ssid = cfg.networkName; owner = false }; l?.onSuccess() }
     @Implementation fun requestConnectionInfo(c: WifiP2pManager.Channel, l: WifiP2pManager.ConnectionInfoListener) { val n = ssid?.let { air[it] }; l.onConnectionInfoAvailable(WifiP2pInfo().also { if (n != null) { it.groupFormed = true; it.isGroupOwner = owner; it.groupOwnerAddress = InetAddress.getByName(n.host) } }) }
     @Implementation fun cancelConnect(c: WifiP2pManager.Channel, l: WifiP2pManager.ActionListener?) {}
@@ -90,7 +90,7 @@ class RendezvousTest {
 
     // ---------- deux téléphones, du Bluetooth au Wi-Fi ----------
     private val stops = ArrayList<() -> Unit>()
-    @Before fun air() { FakeP2p.air.clear(); FakeP2p.broken = false }
+    @Before fun air() { FakeP2p.air.clear(); FakeP2p.broken = false; FakeP2p.no24 = false; FakeP2p.band = -1 }
     @After fun stop() { stops.forEach { it() }; Thread.sleep(800) }
     /** Le temps d'Android avance au rythme du vrai. */
     private fun waitFor(what: String, ms: Long, ok: () -> Boolean): Long {
@@ -156,12 +156,23 @@ class RendezvousTest {
         a.send(b, 200_000)
         println("sans Bluetooth, les deux éteints : message en ${waitFor("message", 90_000) { b.got.any { it.type == Frame.DM } }} ms")
         b.send(a); waitFor("réponse", 10_000) { a.got.any { it.type == Frame.DM } }
-        assertTrue(a.p2p.hasFastLink(b.me.id))
+        assertTrue(a.p2p.hasFastLink(b.me.id)); assertEquals("à côté : Android choisit la bande", WifiP2pConfig.GROUP_OWNER_BAND_AUTO, FakeP2p.band)
+    }
+    /** Bluetooth éteint et personne à côté : au bout de 40 s, le petit Wi-Fi passe en 2,4 GHz pour porter plus loin. */
+    @Test fun personneACote() {
+        val (bt, a, b) = pair(); a.knows(b); a.db.kv("rk_" + b.me.id, b.key); bt.on = false; a.core.start()
+        waitFor("ouvert", 20_000) { FakeP2p.band == WifiP2pConfig.GROUP_OWNER_BAND_AUTO }; waitFor("2,4 GHz", 70_000) { FakeP2p.band == WifiP2pConfig.GROUP_OWNER_BAND_2GHZ && FakeP2p.air.isNotEmpty() }
+    }
+    /** Téléphone qui refuse le 2,4 GHz : le petit Wi-Fi s'ouvre quand même. */
+    @Test fun sans24GHz() {
+        val (bt, a, b) = pair(); FakeP2p.no24 = true; a.knows(b); b.knows(a); met(bt, a, b); a.p2p.bluetoothOn = { true }; b.p2p.bluetoothOn = { true }; cut(bt, a, b)
+        a.send(b); waitFor("message", 120_000) { b.has(a) }; assertEquals(WifiP2pConfig.GROUP_OWNER_BAND_AUTO, FakeP2p.band)
     }
     /** Bluetooth allumé des deux côtés, mais trop loin : le Wi-Fi prend le relais tout seul. */
     @Test fun tropLoinBluetoothAllume() {
         val (bt, a, b) = pair(); a.knows(b); b.knows(a); met(bt, a, b); a.p2p.bluetoothOn = { true }; b.p2p.bluetoothOn = { true }; cut(bt, a, b)
         a.send(b); println("trop loin, Bluetooth allumé : message en ${waitFor("message", 120_000) { b.has(a) }} ms"); b.send(a); waitFor("réponse", 10_000) { a.has(b) }
+        assertEquals("loin : 2,4 GHz", WifiP2pConfig.GROUP_OWNER_BAND_2GHZ, FakeP2p.band)
     }
     @Test fun unSeulBluetoothEteint() {
         val (bt, a, b) = pair(); a.knows(b); b.knows(a); met(bt, a, b); cut(bt, a, b); a.p2p.bluetoothOn = { true }
