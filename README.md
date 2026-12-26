@@ -4,7 +4,7 @@ Messagerie Android **sans Internet** : les téléphones se parlent directement e
 
 Conçu et développé par **Ismail Ersevik**.
 
-## Ce que fait l'appli (version 1.22.0, APK 54)
+## Ce que fait l'appli (version 1.22.1, APK 55)
 
 - **Radar** : les téléphones Proximo à portée, avec distance approximative, ceux déjà en contact et les inconnus (« ? »).
 - **Contacts** : ajout depuis le radar, par QR code ou par code `PRX-XXXX-XXXX` (l'ajout se fait dès que les deux téléphones sont à portée).
@@ -27,6 +27,7 @@ Conçu et développé par **Ismail Ersevik**.
 - **Test de liaison** vers un contact : chemin emprunté (direct ou via combien de relais) et temps d'aller-retour.
 - **Relais fixe** : un téléphone laissé branché relaie à portée maximale, sans sonner ni notifier.
 - **Bluetooth seul** : indiqué dans la discussion ; photos et vocaux plus légers quand il n'y a pas de Wi-Fi direct.
+- **Trop loin pour le Bluetooth** (1.22.1) : Bluetooth allumé mais contact hors de sa portée depuis 30 s, Proximo le cherche aussi par le petit Wi-Fi, qui porte en général plus loin : sans arrêt si un message attend ou si sa discussion est à l'écran, de temps en temps sinon, et beaucoup moins après 2 h sans le voir. Inutile entre deux téléphones qui ont le Wi-Fi Aware : ils se cherchent déjà en Wi-Fi.
 - **Petit Wi-Fi à plusieurs** (1.22.0) : jusqu'à 8 téléphones dans le même petit Wi-Fi (contacts en version 1.22 ; le nombre réel dépend du téléphone qui le crée). Celui qui le crée, le « centre », est de préférence sur secteur ou mieux chargé ; presque à plat, il passe la main ; s'il disparaît, les autres se retrouvent. Les membres se relient aussi directement entre eux. Il reste ouvert tant qu'une discussion avec l'un d'eux est à l'écran. Les téléphones qui ont le Wi-Fi Aware peuvent y venir aussi.
 - **Relais sans Bluetooth** (1.22.0) : un téléphone ouvre ou rejoint un petit Wi-Fi aussi pour les messages qu'il porte pour les autres, et peut passer d'un groupe à l'autre pour les livrer.
 - **Supprimer plusieurs messages** (1.22.0) : appui long sur une bulle → « Sélectionner plusieurs ».

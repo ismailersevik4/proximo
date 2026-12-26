@@ -50,7 +50,7 @@ class RendezvousTest {
         assertEquals(24, Rendezvous.pass(a).length); assertNotEquals(Rendezvous.pass(a), Rendezvous.pass(b))
     }
     // ---------- décisions ----------
-    private fun st(me: String = "m", btOff: Boolean = true, offFor: Long = 60_000, scan: Boolean = true, saver: Boolean = false, balise: Long? = null, forced: Boolean = false) = Rendezvous.State(me, btOff, offFor, scan, saver, false, balise, false, forced)
+    private fun st(me: String = "m", btOff: Boolean = true, offFor: Long = 60_000, scan: Boolean = true, saver: Boolean = false, balise: Long? = null, forced: Boolean = false, aware: Boolean = false) = Rendezvous.State(me, btOff, offFor, scan, saver, false, balise, false, forced, aware)
     private fun fr(id: String = "a", wants: Boolean = false, seen: Long = 60_000, spot: Boolean? = null, due: Boolean = true, met: Long = Long.MAX_VALUE, forced: Boolean = false, relay: Boolean = false, aware: Boolean = false, better: Int = 0) = Rendezvous.Friend(id, wants, seen, spot, forced, due, met, relay, aware, better)
     @Test fun quiRejoindre() {
         assertNull(Rendezvous.join(st(), listOf(fr()))); assertNull(Rendezvous.join(st(), listOf(fr(wants = true))))
@@ -63,12 +63,19 @@ class RendezvousTest {
         assertTrue(Rendezvous.join(st(scan = false), listOf(fr(wants = true)))!!.second); assertNull(Rendezvous.join(st(scan = false), listOf(fr()))); assertNull(Rendezvous.join(st(scan = false), listOf(fr(wants = true, seen = 9 * 3600_000L))))
     }
     @Test fun quandOuvrir() {
-        assertFalse("jamais avec le Bluetooth allumé", Rendezvous.host(st(btOff = false), listOf(fr(wants = true)), 0)); assertFalse(Rendezvous.host(st(), emptyList(), 0))
+        assertFalse("le Bluetooth vient de le voir", Rendezvous.host(st(btOff = false), listOf(fr(wants = true, seen = 5_000)), 0)); assertFalse(Rendezvous.host(st(), emptyList(), 0))
         assertTrue(Rendezvous.host(st(btOff = false, forced = true), listOf(fr()), 0)); assertTrue(Rendezvous.host(st(), listOf(fr()), 100_000))
         assertFalse("par moments", Rendezvous.host(st(offFor = 3600_000), listOf(fr()), 100_000)); assertTrue(Rendezvous.host(st(offFor = 3600_000), listOf(fr()), 10_000))
         assertNull(Rendezvous.scanEvery(st(btOff = false), listOf(fr(seen = 48 * 3600_000L)))); assertEquals(32_000L, Rendezvous.scanEvery(st(btOff = false), listOf(fr(wants = true))))
     }
 
+    @Test fun tropLoinPourLeBluetooth() {
+        val on = st(btOff = false); val h = 3600_000L
+        assertTrue(Rendezvous.host(on, listOf(fr(wants = true)), 200_000)); assertFalse("chacun son tour avec le Wi-Fi Aware", Rendezvous.host(st(btOff = false, aware = true), listOf(fr(wants = true)), 100_000))
+        assertTrue(Rendezvous.host(on, listOf(fr()), 10_000)); assertFalse(Rendezvous.host(on, listOf(fr()), 200_000))
+        assertFalse("plus rien après 2 h", Rendezvous.host(on, listOf(fr(seen = 3 * h)), 10_000)); assertTrue(Rendezvous.host(on, listOf(fr(wants = true, seen = 3 * h)), 10_000)); assertFalse(Rendezvous.host(on, listOf(fr(wants = true, seen = 3 * h)), 100_000)); assertFalse(Rendezvous.host(on, listOf(fr(wants = true, seen = 30 * h)), 10_000))
+        assertFalse(Rendezvous.host(on, listOf(fr(wants = true, aware = true)), 0)); assertEquals(120_000L, Rendezvous.scanEvery(on, listOf(fr(seen = h))))
+    }
     @Test fun groupesEtRelais() {
         assertNotNull("le mieux chargé reste", Rendezvous.join(st("0", balise = 1000), listOf(fr(spot = true, better = 1)))); assertNull(Rendezvous.join(st("z", balise = 1000), listOf(fr(spot = true, better = -1))))
         assertNotNull(Rendezvous.join(st(), listOf(fr(spot = false, met = 6 * 60_000, relay = true)))); assertNull(Rendezvous.join(st(), listOf(fr(spot = false, met = 60_000, relay = true))))
@@ -76,9 +83,9 @@ class RendezvousTest {
         assertFalse(Rendezvous.host(st(), listOf(fr(wants = true, aware = true)), 0)); assertNotNull(Rendezvous.join(st(), listOf(fr(spot = false, wants = true, aware = true)))); assertNull(Rendezvous.join(st(scan = false), listOf(fr(wants = true, aware = true))))
         // Changer de groupe pour livrer.
         val d = listOf(fr("d", wants = true, spot = false))
-        assertEquals("d", Rendezvous.hop(d, member = true, alone = false, quiet = 25_000, btOff = true, lately = true)!!.id)
-        assertNull("le centre reste pour les autres", Rendezvous.hop(d, member = false, alone = false, quiet = 200_000, btOff = true, lately = true)); assertNull(Rendezvous.hop(listOf(fr(spot = false)), true, false, 99_000, true, true))
-        assertNotNull(Rendezvous.hop(listOf(fr(wants = true)), true, false, 50_000, true, true)); assertNull(Rendezvous.hop(listOf(fr(wants = true)), true, false, 50_000, true, false)); assertNull("parti depuis longtemps", Rendezvous.hop(listOf(fr(wants = true, seen = 3600_000)), true, false, 50_000, true, true))
+        assertEquals("d", Rendezvous.hop(d, member = true, alone = false, quiet = 25_000, lately = true)!!.id)
+        assertNull("le centre reste pour les autres", Rendezvous.hop(d, member = false, alone = false, quiet = 200_000, lately = true)); assertNull(Rendezvous.hop(listOf(fr(spot = false)), true, false, 99_000, true))
+        assertNotNull(Rendezvous.hop(listOf(fr(wants = true)), true, false, 50_000, true)); assertNull(Rendezvous.hop(listOf(fr(wants = true)), true, false, 50_000, false)); assertNull("parti depuis longtemps", Rendezvous.hop(listOf(fr(wants = true, seen = 3600_000)), true, false, 50_000, true))
     }
 
     // ---------- deux téléphones, du Bluetooth au Wi-Fi ----------
@@ -150,6 +157,11 @@ class RendezvousTest {
         println("sans Bluetooth, les deux éteints : message en ${waitFor("message", 90_000) { b.got.any { it.type == Frame.DM } }} ms")
         b.send(a); waitFor("réponse", 10_000) { a.got.any { it.type == Frame.DM } }
         assertTrue(a.p2p.hasFastLink(b.me.id))
+    }
+    /** Bluetooth allumé des deux côtés, mais trop loin : le Wi-Fi prend le relais tout seul. */
+    @Test fun tropLoinBluetoothAllume() {
+        val (bt, a, b) = pair(); a.knows(b); b.knows(a); met(bt, a, b); a.p2p.bluetoothOn = { true }; b.p2p.bluetoothOn = { true }; cut(bt, a, b)
+        a.send(b); println("trop loin, Bluetooth allumé : message en ${waitFor("message", 120_000) { b.has(a) }} ms"); b.send(a); waitFor("réponse", 10_000) { a.has(b) }
     }
     @Test fun unSeulBluetoothEteint() {
         val (bt, a, b) = pair(); a.knows(b); b.knows(a); met(bt, a, b); cut(bt, a, b); a.p2p.bluetoothOn = { true }

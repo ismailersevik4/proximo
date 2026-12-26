@@ -45,7 +45,7 @@ import java.util.concurrent.TimeUnit
  *   {"c":"cap","ok":1,"aw":0,"v":2,"g":1,"b":80,"in":0}                        capacités, à l'ouverture d'une liaison et quand elles changent
  *   {"d":<scellé pour le destinataire>,"s":<signature>}  tout le reste ; dedans : join, go, fq, make, no, rk, lp, ros, on, ctr, mv
  *
- * Sans Bluetooth (1.21.0), deux contacts qui se sont déjà reliés se retrouvent directement par le Wi-Fi : voir Rendezvous.
+ * Sans Bluetooth (1.21.0) ou trop loin pour lui (1.22.1), deux contacts qui se sont déjà reliés se retrouvent directement par le Wi-Fi : voir Rendezvous.
  */
 @SuppressLint("MissingPermission", "NewApi")
 class P2pTransport(private val ctx: Context, private val myId: String, private val myName: () -> String, private val listener: TransportListener) : Transport {
@@ -801,7 +801,7 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
             }
             if (old != null) try { old.sock.close() } catch (_: Exception) {} // il revient après une coupure que je n'avais pas encore vue
             c.soTimeout = 20_000 // l'autre se signale toutes les 5 s : 20 s de silence = il est parti
-            P2pLog.add("Wi-Fi de secours ouvert ✓" + (if (s.rdv) " (sans Bluetooth)" else "") + if (s.links.size > 1) " · ${s.links.size + 1} téléphones" else "")
+            P2pLog.add("Wi-Fi de secours ouvert ✓" + (if (s.rdv) " (retrouvé par le Wi-Fi)" else "") + if (s.links.size > 1) " · ${s.links.size + 1} téléphones" else "")
             rdvMet[id] = System.currentTimeMillis()
             listener.onPeerSeen(id, null, Modes.WIFI, 0)
             core.onLinkReady(id)
@@ -947,12 +947,12 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
             Rendezvous.Friend(id, wants = id in pending, seenAgo = now - maxOf(rdvSeen[id] ?: 0L, db.contact(id)?.lastSeen ?: 0L), spot = visible[id]?.first, forced = forced.containsKey(id),
                 due = now >= (rdvNext[id]?.second ?: 0L), metAgo = now - (rdvMet[id] ?: 0L), relay = id in relays,
                 // Deux téléphones qui ont le Wi-Fi Aware se retrouvent déjà par lui ; sauf si l'un est dans un petit Wi-Fi, qui se voit.
-                aware = hasAware && awareKnown(id) == true, better = if ((rdvNext[id]?.first ?: 0) > 0) 0 else better(id))
+                aware = hasAware && awareKnown(id) == true, better = if ((rdvNext[id]?.first ?: 0) > 0) 0 else better(id), shown = watching(id))
         }
         fun look() { val every = Rendezvous.scanEvery(st(btOff, now, spots != null, null), friends); if (every != null && now - lastScanAsk > every && locationOk()) { lastScanAsk = now; @Suppress("DEPRECATION") try { wifi?.startScan() } catch (_: Exception) {} } }
         if (group != null) {
             // Dans un petit Wi-Fi qui ne sert plus à rien, avec quelque chose à donner à un contact d'un autre groupe : j'y vais.
-            val to = Rendezvous.hop(friends, member = !group.owner, alone = group.links.size == 1, quiet = now - group.lastUse, btOff = btOff, lately = now - hoppedAt > 300_000)
+            val to = Rendezvous.hop(friends, member = !group.owner, alone = group.links.size == 1, quiet = now - group.lastUse, lately = now - hoppedAt > 300_000)
             if (to != null) { hoppedAt = now; P2pLog.add("quelque chose attend pour un contact d'ailleurs : je quitte ce petit Wi-Fi"); end(group, null) }
             else if (pending.isNotEmpty() || relays.isNotEmpty()) look()
             return
@@ -970,7 +970,7 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
         look()
     }
     private fun st(btOff: Boolean, now: Long, canScan: Boolean, s: Session?) = Rendezvous.State(myId, btOff, if (btOff) now - btOffSince else 0L, canScan = canScan, saver = saver, front = fr.proximo.app.MainActivity.isForeground,
-        balise = s?.let { now - it.started }, baliseGives = s?.gives == true, baliseForced = now < baliseUntil)
+        balise = s?.let { now - it.started }, baliseGives = s?.gives == true, baliseForced = now < baliseUntil, hasAware = hasAware)
     private var hoppedAt = 0L
     /** Contacts pour qui je porte seulement les messages des autres. */
     private var relays: Set<String> = emptySet()
@@ -989,7 +989,7 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
         session = s
         prepare(s) {
             if (!listen(s)) fail(s, "port occupé")
-            else createGroup(s) { ok -> if (session === s && !s.linked) { if (ok) { baliseFails = 0; P2pLog.add("sans Bluetooth : mon petit Wi-Fi attend un contact" + (if (gives) " (j'ai quelque chose à donner)" else "") + " (${s.freq} MHz)") } else fail(s, "création impossible") } }
+            else createGroup(s) { ok -> if (session === s && !s.linked) { if (ok) { baliseFails = 0; P2pLog.add("par le Wi-Fi : mon petit Wi-Fi attend un contact" + (if (gives) " (j'ai quelque chose à donner)" else "") + " (${s.freq} MHz)") } else fail(s, "création impossible") } }
         }
     }
     /** Rejoint le petit Wi-Fi d'un contact. */
@@ -998,13 +998,13 @@ class P2pTransport(private val ctx: Context, private val myId: String, private v
         s.ssid = Rendezvous.name(key, gives); s.pass = Rendezvous.pass(key); s.freq = freq; s.connecting = true
         session = s
         if (blind) s.other = Rendezvous.name(key, !gives)
-        P2pLog.add("sans Bluetooth : " + if (blind) "je cherche un contact par le Wi-Fi" else "petit Wi-Fi d'un contact trouvé, je le rejoins")
+        P2pLog.add("par le Wi-Fi : " + if (blind) "je cherche un contact par le Wi-Fi" else "petit Wi-Fi d'un contact trouvé, je le rejoins")
         prepare(s) { connect(s, Rendezvous.PORT, if (blind) 2 else 1) }
     }
     private fun rdvFailed(s: Session, why: String?) {
         val now = System.currentTimeMillis()
-        if (s.balise) { baliseFails++; baliseRetry = now + minOf(20_000L shl minOf(baliseFails, 5), 300_000L); P2pLog.add("sans Bluetooth : je n'ai pas pu ouvrir mon petit Wi-Fi (${why ?: "sans détail"})") }
-        else { val n = (rdvNext[s.peer]?.first ?: 0) + 1; rdvNext[s.peer] = n to now + minOf(10_000L shl minOf(n, 5), 300_000L); P2pLog.add("sans Bluetooth : contact pas trouvé (essai $n)") }
+        if (s.balise) { baliseFails++; baliseRetry = now + minOf(20_000L shl minOf(baliseFails, 5), 300_000L); P2pLog.add("par le Wi-Fi : je n'ai pas pu ouvrir mon petit Wi-Fi (${why ?: "sans détail"})") }
+        else { val n = (rdvNext[s.peer]?.first ?: 0) + 1; rdvNext[s.peer] = n to now + minOf(10_000L shl minOf(n, 5), 300_000L); P2pLog.add("par le Wi-Fi : contact pas trouvé (essai $n)") }
         end(s, why)
     }
 
