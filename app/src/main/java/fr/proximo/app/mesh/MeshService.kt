@@ -81,6 +81,7 @@ class MeshService : Service() {
         updater = Updater(this, core)
         calls = CallManager(this, core)
         library = fr.proximo.app.library.Library(this, core)
+        p2p.wantsMore = { id -> library.waitsFor(id) }
         server = fr.proximo.app.library.QuarterServer(this, library)
         games = fr.proximo.app.game.Games(this, messenger)
         Thread { games.resumeAll() }.start()

@@ -529,6 +529,8 @@ class Library(private val ctx: Context, private val core: MeshCore) {
     /** Nombre de réceptions en cours. */
     fun activeCount(): Int = active.keys.count { !carrier.isCarried(it) }
 
+    /** Un fichier de cette discussion privée est en cours de réception : ce contact doit revenir pour que ça continue. */
+    fun waitsFor(peer: String): Boolean = active.keys.any { c -> chatFiles[c]?.let { it.chat == peer || it.author == peer } == true }
     /** « Récupérer » : rend un message d'erreur, ou null si la réception commence. */
     fun download(cid: String): String? {
         val item = itemFor(cid) ?: return "Fichier inconnu"

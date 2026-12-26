@@ -114,7 +114,12 @@ fun BluetoothBanner(modifier: Modifier = Modifier) {
         modifier.fillMaxWidth().background(Px.Warn.copy(alpha = 0.18f), androidx.compose.foundation.shape.RoundedCornerShape(14.dp)).padding(14.dp, 6.dp, 6.dp, 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text("Bluetooth éteint : beaucoup de téléphones ne peuvent pas te voir, ni recevoir tes demandes de contact.", color = Color.White, fontSize = 13.sp, modifier = Modifier.weight(1f))
+        val p2p = fr.proximo.app.mesh.MeshService.instance?.p2p
+        // Relu avec le même passage régulier que l'état du Bluetooth.
+        val known by androidx.compose.runtime.produceState(0) { while (true) { value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { p2p?.rdvContacts() ?: 0 }; kotlinx.coroutines.delay(5000) } }
+        val text = if (known == 0) "Bluetooth éteint : beaucoup de téléphones ne peuvent pas te voir, ni recevoir tes demandes de contact."
+            else "Bluetooth éteint : tes contacts déjà rencontrés se retrouvent par le Wi-Fi, c'est plus long. Les nouvelles personnes ne te voient pas." + (p2p?.aroundProblem()?.let { " Pour les trouver plus vite, $it." } ?: "")
+        Text(text, color = Color.White, fontSize = 13.sp, modifier = Modifier.weight(1f))
         androidx.compose.material3.TextButton(onClick = {
             try { ask.launch(android.content.Intent(android.bluetooth.BluetoothAdapter.ACTION_REQUEST_ENABLE)) }
             catch (e: Exception) { try { ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS)) } catch (_: Exception) {} }

@@ -23,7 +23,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.random.Random
 
 /** Un téléphone simulé : ses dossiers, ses réglages, ses bases. */
-private class FakePhone(base: Context, val tag: String) : ContextWrapper(base) {
+internal open class FakePhone(base: Context, val tag: String) : ContextWrapper(base) {
     private val root = Files.createTempDirectory("tel-$tag").toFile()
     override fun getApplicationContext(): Context = this
     override fun getFilesDir() = File(root, "files").also { it.mkdirs() }

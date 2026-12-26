@@ -4,7 +4,7 @@ Messagerie Android **sans Internet** : les téléphones se parlent directement e
 
 Conçu et développé par **Ismail Ersevik**.
 
-## Ce que fait l'appli (version 1.20.1, APK 52)
+## Ce que fait l'appli (version 1.21.0, APK 53)
 
 - **Radar** : les téléphones Proximo à portée, avec distance approximative, ceux déjà en contact et les inconnus (« ? »).
 - **Contacts** : ajout depuis le radar, par QR code ou par code `PRX-XXXX-XXXX` (l'ajout se fait dès que les deux téléphones sont à portée).
@@ -27,6 +27,7 @@ Conçu et développé par **Ismail Ersevik**.
 - **Test de liaison** vers un contact : chemin emprunté (direct ou via combien de relais) et temps d'aller-retour.
 - **Relais fixe** : un téléphone laissé branché relaie à portée maximale, sans sonner ni notifier.
 - **Bluetooth seul** : indiqué dans la discussion ; photos et vocaux plus légers quand il n'y a pas de Wi-Fi direct.
+- **Se retrouver sans Bluetooth** (1.21.0) : deux contacts qui se sont déjà reliés gardent chacun la clé de rendez-vous de l'autre (envoyée chiffrée et signée). Bluetooth éteint ou bloqué, le téléphone ouvre un petit Wi-Fi dont le nom et le mot de passe viennent de cette clé, et ses contacts le reconnaissent et le rejoignent sans rien accepter ; l'identité est prouvée avant tout échange. La première rencontre demande toujours le Bluetooth (ou un Wi-Fi commun). Ouvert en continu quand quelque chose attend ou juste après la coupure, sinon par moments. Version 1.21.0 des deux côtés, Android 10 et plus, Wi-Fi allumé ; localisation allumée pour aller plus vite (sans elle, recherche directe, plus lente) ; deux téléphones à la fois.
 - **Galerie Proximo** (1.20.1) : photos, vidéos et GIF des discussions, dans le Profil et dans chaque discussion, sans copie ; filtres, tri par taille, sélection multiple. **Enregistrer sur le téléphone** : dans la galerie (album « Proximo ») ou dans un dossier choisi, un ou plusieurs à la fois. Enregistrement automatique au choix (éteint au départ ; photos et/ou vidéos des contacts et groupes ; 25, 100, 200 Mo ou sans limite ; s'arrête sous 2 Go libres).
 - **Envoi à plusieurs** (1.20.1) : photos, vidéos et fichiers choisis d'un coup, avec contrôle avant l'envoi. Avertissement avant d'effacer une discussion dont un gros fichier n'a pas encore été récupéré.
 - **Wi-Fi d'abord** (1.20.0) : le Bluetooth sert à se trouver et aux petits messages ; dès qu'il y a du lourd pour un voisin (photos, liste de la Bibliothèque, fichiers, plus de 30 Ko en tout), le Wi-Fi de secours s'ouvre tout seul, sans box, et se ferme quand il ne sert plus. Le Bluetooth commence sans attendre et garde tout si le Wi-Fi ne s'ouvre pas. Android 10 et plus, Wi-Fi allumé, deux téléphones à la fois.

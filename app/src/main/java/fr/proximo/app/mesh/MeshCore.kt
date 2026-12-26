@@ -319,6 +319,12 @@ class MeshCore(private val ctx: Context, private val transports: List<Transport>
         if (flushQueued.compareAndSet(false, true)) scope.launch { flushQueued.set(false); flush() }
     }
 
+    /** Parmi ces contacts absents, ceux pour qui quelque chose attend : un message pour eux, ou un message à moi pour tout le monde. */
+    fun pendingFor(ids: List<String>): Set<String> {
+        val out = HashSet<String>()
+        try { for (o in db.outbox()) for (p in ids) if (p !in out && p !in o.sentTo && (o.dest == p || (o.mine && o.dest == EVERYONE))) out.add(p) } catch (e: Exception) { Log.w(tag, "en attente", e) }
+        return out
+    }
     private fun backlog(peerId: String): Int = transports.sumOf { it.backlog(peerId) }
     /** Octets confiés aux transports pour ce voisin et pas encore partis (la Bibliothèque freine ses envois avec). */
     fun backlogOf(peerId: String): Int = backlog(peerId)
@@ -514,6 +520,7 @@ class MeshCore(private val ctx: Context, private val transports: List<Transport>
     fun myId() = me.id
     companion object {
         const val MAX_BACKLOG = 512_000
+        private val EVERYONE = Hex.enc(Frame.BROADCAST)
         private const val FAST_BACKLOG = 4_000_000
         private const val OPENING_BACKLOG = 30_000
         /** À partir de là, ouvrir le Wi-Fi vaut mieux que tout faire passer en Bluetooth (une photo, une liste de quelques fichiers). */

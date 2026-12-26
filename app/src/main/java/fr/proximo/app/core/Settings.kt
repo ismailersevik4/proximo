@@ -71,6 +71,10 @@ class Settings private constructor(ctx: Context) {
         get() = p.getInt("autoSaveMb", 100)
         set(v) { p.edit().putInt("autoSaveMb", v).apply(); bump() }
 
+    /** Ma clé de rendez-vous : mes contacts s'en servent pour me retrouver par le Wi-Fi quand le Bluetooth est éteint. Faite une fois. */
+    val rdvKey: String
+        @Synchronized get() = p.getString("rdvKey", null) ?: B64.enc(Crypto.random(32)).also { p.edit().putString("rdvKey", it).commit() }
+
     /** Clé privée du super admin de la Bibliothèque (seulement sur le téléphone d'Ismail, importée à la main). */
     var adminKey: String?
         get() = p.getString("adminKey", null)

@@ -145,6 +145,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "proximo.db",
     fun deleteContact(id: String) {
         deletions++
         deleteFilesOf(id)
+        writableDatabase.delete("kv", "k=?", arrayOf("rk_$id"))
         writableDatabase.delete("contacts", "id=?", arrayOf(id)); writableDatabase.delete("messages", "chat=?", arrayOf(id)); bump()
     }
     // ---------- réactions ----------
