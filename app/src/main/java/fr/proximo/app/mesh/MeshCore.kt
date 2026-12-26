@@ -319,11 +319,20 @@ class MeshCore(private val ctx: Context, private val transports: List<Transport>
         if (flushQueued.compareAndSet(false, true)) scope.launch { flushQueued.set(false); flush() }
     }
 
-    /** Parmi ces contacts absents, ceux pour qui quelque chose attend : un message pour eux, ou un message à moi pour tout le monde. */
-    fun pendingFor(ids: List<String>): Set<String> {
-        val out = HashSet<String>()
-        try { for (o in db.outbox()) for (p in ids) if (p !in out && p !in o.sentTo && (o.dest == p || (o.mine && o.dest == EVERYONE))) out.add(p) } catch (e: Exception) { Log.w(tag, "en attente", e) }
-        return out
+    /**
+     * Parmi ces contacts absents, ceux pour qui quelque chose attend : un message pour eux, ou un message à moi pour tout le monde ;
+     * puis ceux à qui je peux confier un message que je porte vers quelqu'un d'autre (petits messages de moins de 2 jours).
+     */
+    fun pendingFor(ids: List<String>): Pair<Set<String>, Set<String>> {
+        val out = HashSet<String>(); val relay = HashSet<String>()
+        val here = connectedPeerIds(); val since = System.currentTimeMillis() - 48 * 3600_000L
+        try {
+            for (o in db.outbox()) for (p in ids) if (p !in out && p !in o.sentTo) {
+                if (o.dest == p || (o.mine && o.dest == EVERYONE)) out.add(p)
+                else if (o.created > since && o.size <= 400_000 && o.type != Frame.ECHO && o.dest !in here && o.dest !in o.sentTo) relay.add(p)
+            }
+        } catch (e: Exception) { Log.w(tag, "en attente", e) }
+        return out to (relay - out)
     }
     private fun backlog(peerId: String): Int = transports.sumOf { it.backlog(peerId) }
     /** Octets confiés aux transports pour ce voisin et pas encore partis (la Bibliothèque freine ses envois avec). */

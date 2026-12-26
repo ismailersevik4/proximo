@@ -51,7 +51,7 @@ class RendezvousTest {
     }
     // ---------- décisions ----------
     private fun st(me: String = "m", btOff: Boolean = true, offFor: Long = 60_000, scan: Boolean = true, saver: Boolean = false, balise: Long? = null, forced: Boolean = false) = Rendezvous.State(me, btOff, offFor, scan, saver, false, balise, false, forced)
-    private fun fr(id: String = "a", wants: Boolean = false, seen: Long = 60_000, spot: Boolean? = null, due: Boolean = true, met: Long = Long.MAX_VALUE, forced: Boolean = false) = Rendezvous.Friend(id, wants, seen, spot, forced, due, met)
+    private fun fr(id: String = "a", wants: Boolean = false, seen: Long = 60_000, spot: Boolean? = null, due: Boolean = true, met: Long = Long.MAX_VALUE, forced: Boolean = false, relay: Boolean = false, aware: Boolean = false, better: Int = 0) = Rendezvous.Friend(id, wants, seen, spot, forced, due, met, relay, aware, better)
     @Test fun quiRejoindre() {
         assertNull(Rendezvous.join(st(), listOf(fr()))); assertNull(Rendezvous.join(st(), listOf(fr(wants = true))))
         assertEquals("b", Rendezvous.join(st(), listOf(fr("a", spot = true), fr("b", wants = true, spot = false)))!!.first.id)
@@ -69,10 +69,22 @@ class RendezvousTest {
         assertNull(Rendezvous.scanEvery(st(btOff = false), listOf(fr(seen = 48 * 3600_000L)))); assertEquals(32_000L, Rendezvous.scanEvery(st(btOff = false), listOf(fr(wants = true))))
     }
 
+    @Test fun groupesEtRelais() {
+        assertNotNull("le mieux chargé reste", Rendezvous.join(st("0", balise = 1000), listOf(fr(spot = true, better = 1)))); assertNull(Rendezvous.join(st("z", balise = 1000), listOf(fr(spot = true, better = -1))))
+        assertNotNull(Rendezvous.join(st(), listOf(fr(spot = false, met = 6 * 60_000, relay = true)))); assertNull(Rendezvous.join(st(), listOf(fr(spot = false, met = 60_000, relay = true))))
+        // Wi-Fi Aware des deux côtés : je n'ouvre rien pour lui, mais je le rejoins si son petit Wi-Fi est ouvert.
+        assertFalse(Rendezvous.host(st(), listOf(fr(wants = true, aware = true)), 0)); assertNotNull(Rendezvous.join(st(), listOf(fr(spot = false, wants = true, aware = true)))); assertNull(Rendezvous.join(st(scan = false), listOf(fr(wants = true, aware = true))))
+        // Changer de groupe pour livrer.
+        val d = listOf(fr("d", wants = true, spot = false))
+        assertEquals("d", Rendezvous.hop(d, member = true, alone = false, quiet = 25_000, btOff = true, lately = true)!!.id)
+        assertNull("le centre reste pour les autres", Rendezvous.hop(d, member = false, alone = false, quiet = 200_000, btOff = true, lately = true)); assertNull(Rendezvous.hop(listOf(fr(spot = false)), true, false, 99_000, true, true))
+        assertNotNull(Rendezvous.hop(listOf(fr(wants = true)), true, false, 50_000, true, true)); assertNull(Rendezvous.hop(listOf(fr(wants = true)), true, false, 50_000, true, false)); assertNull("parti depuis longtemps", Rendezvous.hop(listOf(fr(wants = true, seen = 3600_000)), true, false, 50_000, true, true))
+    }
+
     // ---------- deux téléphones, du Bluetooth au Wi-Fi ----------
     private val stops = ArrayList<() -> Unit>()
     @Before fun air() { FakeP2p.air.clear(); FakeP2p.broken = false }
-    @After fun stop() { stops.forEach { it() } }
+    @After fun stop() { stops.forEach { it() }; Thread.sleep(800) }
     /** Le temps d'Android avance au rythme du vrai. */
     private fun waitFor(what: String, ms: Long, ok: () -> Boolean): Long {
         val t = System.currentTimeMillis(); var last = t
@@ -95,6 +107,7 @@ class RendezvousTest {
         private val wm: WifiP2pManager = Shadow.newInstanceOf(WifiP2pManager::class.java).also { shadow = Shadow.extract(it); shadow.addr = addr }
         val ctx: Context = object : FakePhone(ApplicationProvider.getApplicationContext(), tag) { override fun getSystemService(name: String): Any? = if (name == Context.WIFI_P2P_SERVICE) wm else super.getSystemService(name) }.boot()
         val me = Identity.get(ctx).also { it.name = tag }
+        val shadowOwner get() = shadow.owner
         val db = Db.get(ctx); val key = Settings.get(ctx).rdvKey
         val got = CopyOnWriteArrayList<Frame>()
         lateinit var core: MeshCore
@@ -113,6 +126,7 @@ class RendezvousTest {
             stops.add { core.stop() }
         }
         fun knows(o: Tel, status: Int = 1) = db.saveContact(Card(o.me.id, o.tag, o.me.dhPub, o.me.sigPub, 0L, ByteArray(64)), status)
+        fun has(from: Tel) = got.any { it.type == Frame.DM && it.fromHex == from.me.id }
         fun send(to: Tel, size: Int = 300) = core.send(Frame(Frame.DM, 5, 0, 0, Frame.newId(), core.myIdBytes(), Hex.dec(to.me.id), ByteArray(size)))
         fun keyOf(o: Tel) = db.kv("rk_" + o.me.id)
     }
@@ -150,6 +164,54 @@ class RendezvousTest {
         val (bt, a, b) = pair(); a.knows(b); a.core.start(); b.core.start(); a.core.onLinkReady(b.me.id); b.core.onLinkReady(a.me.id)
         val t = System.currentTimeMillis(); waitFor("premier envoi", 30_000) { System.currentTimeMillis() - t > 12_000 }; assertNull(b.keyOf(a))
         b.knows(a); waitFor("clés échangées", 30_000) { a.keyOf(b) == b.key && b.keyOf(a) == a.key }
+    }
+    private fun tel(tag: String, bt: Bt, n: Int) = Tel(tag, bt, "127.0.0.$n")
+    private fun all(l: List<Tel>) { for (x in l) for (y in l) if (x !== y) { x.knows(y); x.db.kv("rk_" + y.me.id, y.key) } }
+    /** Quatre téléphones, aucun Bluetooth : un seul petit Wi-Fi, et tout le monde relié à tout le monde. */
+    @Test fun quatreTelephonesSansBluetooth() {
+        val (bt, a, b) = pair(); bt.on = false; val l = listOf(a, b, tel("c", bt, 4), tel("d", bt, 5)); all(l)
+        l.forEach { x -> l.forEach { y -> if (x !== y) x.send(y) } }; l.forEach { it.core.start() }
+        println("quatre téléphones : tous les messages en ${waitFor("messages", 150_000) { l.all { x -> l.all { y -> x === y || x.has(y) } } }} ms")
+        println("reliés directement entre eux en ${waitFor("liaisons entre membres", 60_000) { l.all { it.p2p.connectedPeers().size == 3 } }} ms de plus"); assertEquals(1, FakeP2p.air.size)
+        // Un membre s'en va : les autres restent. Puis le centre : les deux derniers se retrouvent.
+        val host = l.first { x -> x.shadowOwner }; val leaves = l.first { it !== host }; leaves.core.stop()
+        waitFor("départ d'un membre", 40_000) { l.filter { it !== leaves }.all { it.p2p.connectedPeers().size == 2 } }
+        host.core.stop(); val rest = l.filter { it !== leaves && it !== host }
+        waitFor("centre parti", 40_000) { rest.all { host.me.id !in it.p2p.connectedPeers() } }
+        rest[0].send(rest[1], 700); println("centre parti, les autres se retrouvent en ${waitFor("nouveau centre", 150_000) { rest[1].got.count { it.type == Frame.DM && it.fromHex == rest[0].me.id } >= 2 }} ms")
+    }
+    /** Bluetooth allumé : le troisième est invité dans le petit Wi-Fi déjà ouvert, personne n'est mis dehors. */
+    @Test fun troisiemeInviteParBluetooth() {
+        val (bt, a, b) = pair(); val c = tel("c", bt, 4); val l = listOf(a, b, c); all(l); l.forEach { it.core.start() }
+        l.forEach { x -> l.forEach { y -> if (x !== y) { x.core.onLinkReady(y.me.id); x.p2p.sayCaps(y.me.id) } } }
+        waitFor("capacités", 20_000) { l.all { x -> l.all { y -> x === y || x.p2p.whyNot(y.me.id) == null } } }
+        var ok = 0; a.p2p.open(b.me.id, P2pTransport.CALL, false) { r, why -> if (r) ok++ else println("non : $why") }; waitFor("a-b", 40_000) { a.p2p.hasFastLink(b.me.id) && b.p2p.hasFastLink(a.me.id) }
+        a.p2p.open(c.me.id, P2pTransport.CALL, false) { r, why -> if (r) ok++ else println("non : $why") }; waitFor("a-c", 60_000) { a.p2p.hasFastLink(c.me.id) }; assertTrue(a.p2p.hasFastLink(b.me.id))
+        waitFor("b-c", 40_000) { b.p2p.hasFastLink(c.me.id) && c.p2p.hasFastLink(b.me.id) }; assertEquals(2, ok); assertEquals(1, FakeP2p.air.size)
+    }
+    /** C'est le troisième qui demande au centre : il se retrouve dans le même petit Wi-Fi. */
+    @Test fun troisiemeDemandeAuCentre() {
+        val (bt, a, b) = pair(); val c = tel("c", bt, 4); val l = listOf(a, b, c); all(l); b.p2p.score = { 190 }; l.forEach { it.core.start() }
+        l.forEach { x -> l.forEach { y -> if (x !== y) { x.core.onLinkReady(y.me.id); x.p2p.sayCaps(y.me.id) } } }
+        waitFor("capacités", 20_000) { l.all { x -> l.all { y -> x === y || x.p2p.whyNot(y.me.id) == null } } }
+        a.p2p.open(b.me.id, P2pTransport.CALL, false); waitFor("a-b", 60_000) { a.p2p.hasFastLink(b.me.id) }; assertTrue("le téléphone sur secteur est le centre", b.shadowOwner)
+        c.p2p.open(b.me.id, P2pTransport.CALL, false); waitFor("c-b", 60_000) { c.p2p.hasFastLink(b.me.id) }; assertTrue(a.p2p.hasFastLink(b.me.id)); assertEquals(1, FakeP2p.air.size)
+    }
+    /** a et c ne se connaissent pas et ne se voient pas : b porte le message de l'un à l'autre, sans Bluetooth. */
+    @Test fun relaisSansBluetooth() {
+        val (bt, a, b) = pair(); bt.on = false; val c = tel("c", bt, 4)
+        fun link(x: Tel, y: Tel) { x.knows(y); y.knows(x); x.db.kv("rk_" + y.me.id, y.key); y.db.kv("rk_" + x.me.id, x.key) }
+        link(a, b); link(b, c)
+        a.core.start(); b.core.start(); a.send(c); waitFor("a-b", 90_000) { b.db.outbox().any { it.dest == c.me.id } }
+        c.core.start(); println("porté par un voisin en ${waitFor("relais", 150_000) { c.has(a) }} ms")
+    }
+    @Test fun discussionAffichee() {
+        val (bt, a, b) = pair(); all(listOf(a, b)); a.p2p.watching = { it == b.me.id }; b.p2p.bluetoothOn = { true }; a.p2p.score = { 50 }; bt.on = true
+        a.core.start(); b.core.start(); a.core.onLinkReady(b.me.id); b.core.onLinkReady(a.me.id); a.p2p.sayCaps(b.me.id); b.p2p.sayCaps(a.me.id)
+        waitFor("capacités", 20_000) { a.p2p.whyNot(b.me.id) == null && b.p2p.whyNot(a.me.id) == null }
+        a.p2p.open(b.me.id, P2pTransport.CALL, false); waitFor("ouvert", 60_000) { a.p2p.hasFastLink(b.me.id) }
+        val t = System.currentTimeMillis(); waitFor("attente", 120_000) { System.currentTimeMillis() - t > 75_000 }; assertTrue("reste ouvert", a.p2p.hasFastLink(b.me.id) && b.p2p.hasFastLink(a.me.id))
+        a.p2p.watching = { false }; waitFor("se ferme ensuite", 90_000) { !a.p2p.hasFastLink(b.me.id) }
     }
     /** Un contact bloqué connaît encore mon petit Wi-Fi, mais n'obtient rien. */
     @Test fun contactBloqueRefuse() {

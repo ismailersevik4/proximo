@@ -68,8 +68,8 @@ class MeshService : Service() {
         core = MeshCore(this, transports)
         p2p.core = core
         p2p.hasAware = aware.available && Build.VERSION.SDK_INT >= 29
-        p2p.pauseAware = {
-            if (!aware.available || aware.connectedPeers().any { aware.hasFastLink(it) }) false
+        p2p.pauseAware = { force ->
+            if (!aware.available || (!force && aware.connectedPeers().any { aware.hasFastLink(it) })) false
             else { aware.stop(); core.onStatus(Modes.WIFI, true, "Wi-Fi de secours actif"); true }
         }
         p2p.resumeAware = { scope.launch { core.restart(Modes.WIFI) } } // sur le fil principal, comme les autres relances
@@ -81,6 +81,10 @@ class MeshService : Service() {
         updater = Updater(this, core)
         calls = CallManager(this, core)
         library = fr.proximo.app.library.Library(this, core)
+        p2p.watching = { id ->
+            val c = if (fr.proximo.app.MainActivity.isForeground) messenger.openChat else null
+            c != null && (c == id || c == fr.proximo.app.core.Db.ALL || (id != c && fr.proximo.app.core.Db.get(this).group(c)?.members?.contains(id) == true))
+        }
         p2p.wantsMore = { id -> library.waitsFor(id) }
         server = fr.proximo.app.library.QuarterServer(this, library)
         games = fr.proximo.app.game.Games(this, messenger)

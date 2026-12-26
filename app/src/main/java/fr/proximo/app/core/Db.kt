@@ -145,7 +145,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "proximo.db",
     fun deleteContact(id: String) {
         deletions++
         deleteFilesOf(id)
-        writableDatabase.delete("kv", "k=?", arrayOf("rk_$id"))
+        writableDatabase.delete("kv", "k IN (?,?)", arrayOf("rk_$id", "aw_$id"))
         writableDatabase.delete("contacts", "id=?", arrayOf(id)); writableDatabase.delete("messages", "chat=?", arrayOf(id)); bump()
     }
     // ---------- réactions ----------
@@ -248,6 +248,17 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "proximo.db",
         message(mid)?.file?.let { java.io.File(it).delete() }
         writableDatabase.delete("reactions", "mid=?", arrayOf(mid))
         writableDatabase.delete("messages", "mid=?", arrayOf(mid)); bump()
+    }
+    /** Plusieurs messages d'un coup : tout ou rien, et l'écran n'est relu qu'une fois. */
+    fun deleteMessages(mids: Collection<String>) {
+        if (mids.isEmpty()) return
+        deletions++
+        val files = mids.mapNotNull { message(it)?.file }
+        val d = writableDatabase
+        d.beginTransaction()
+        try { for (m in mids) { d.delete("reactions", "mid=?", arrayOf(m)); d.delete("messages", "mid=?", arrayOf(m)) }; d.setTransactionSuccessful() } finally { d.endTransaction() }
+        for (f in files) java.io.File(f).delete()
+        bump()
     }
     fun clearChat(chat: String) {
         deletions++

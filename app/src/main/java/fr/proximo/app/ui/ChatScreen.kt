@@ -43,7 +43,9 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Place
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Vibration
@@ -200,6 +202,13 @@ fun ChatScreen(chat: String, onBack: (() -> Unit)?, onOpenContacts: () -> Unit, 
     }
     val askCameraLong = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> if (ok) { longFile.delete(); captureLong.launch(longUri) } else svc?.messenger?.event("Appareil photo refusé : autorise-le dans les réglages Android de Proximo") }
     var emojis by remember { mutableStateOf(false) }
+    // Sélection de plusieurs bulles à supprimer d'un coup.
+    var picks by remember(chat) { mutableStateOf(emptySet<String>()) }
+    var deletePicks by remember(chat) { mutableStateOf(false) }
+    // (Un message supprimé ou sorti de la liste entre-temps ne compte plus.)
+    val chosen = remember(picks, messages) { messages.filter { it.mid in picks }.map { it.mid } }
+    fun toggle(mid: String) { picks = if (mid in picks) picks - mid else picks + mid }
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
     val photoFile = remember { File(ctx.cacheDir, "photo.jpg") }
     val photoUri = remember { FileProvider.getUriForFile(ctx, ctx.packageName + ".files", photoFile) }
     val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
@@ -238,6 +247,7 @@ fun ChatScreen(chat: String, onBack: (() -> Unit)?, onOpenContacts: () -> Unit, 
 
     var field by remember(chat) { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(text, androidx.compose.ui.text.TextRange(text.length))) }
     androidx.activity.compose.BackHandler(emojis) { emojis = false }
+    androidx.activity.compose.BackHandler(chosen.isNotEmpty()) { picks = emptySet() }
 
     // Wizz (envoyé ou reçu) : la discussion tremble.
     val shake = remember { androidx.compose.animation.core.Animatable(0f) }
@@ -252,7 +262,12 @@ fun ChatScreen(chat: String, onBack: (() -> Unit)?, onOpenContacts: () -> Unit, 
 
     Column(Modifier.fillMaxSize().background(Px.Bg).imePadding().graphicsLayer { translationX = shake.value.dp.toPx() }) {
         // ---- en-tête ----
-        Row(Modifier.fillMaxWidth().background(Px.Bar).padding(8.dp, 10.dp, 8.dp, 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (chosen.isNotEmpty()) Row(Modifier.fillMaxWidth().background(Px.AccentDark).padding(8.dp, 10.dp, 8.dp, 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = { picks = emptySet() }) { Icon(Icons.Filled.Close, "Annuler la sélection", tint = Color.White) }
+            Text(if (chosen.size == 1) "1 message sélectionné" else "${chosen.size} messages sélectionnés", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            if (chosen.size < messages.size) TextButton(onClick = { picks = messages.map { it.mid }.toSet() }) { Text("Tout", color = Color.White, fontWeight = FontWeight.Bold) }
+            IconButton(onClick = { deletePicks = true }) { Icon(Icons.Filled.Delete, "Supprimer la sélection", tint = Color.White) }
+        } else Row(Modifier.fillMaxWidth().background(Px.Bar).padding(8.dp, 10.dp, 8.dp, 10.dp), verticalAlignment = Alignment.CenterVertically) {
             if (onBack != null) IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Retour", tint = Color.White) } else Spacer(Modifier.width(8.dp))
             if (isAll) Box(Modifier.size(42.dp).background(Px.AccentDark, CircleShape), contentAlignment = Alignment.Center) { Text("👥", fontSize = 20.sp) }
             else Avatar(title, 42.dp, online = if (group != null) null else peer != null, square = group != null, id = if (group != null) null else chat)
@@ -291,14 +306,19 @@ fun ChatScreen(chat: String, onBack: (() -> Unit)?, onOpenContacts: () -> Unit, 
             itemsIndexed(messages, key = { _, m -> m.mid }) { i, m ->
                 val day = dayLabel(m.shownAt)
                 if (i == 0 || dayLabel(messages[i - 1].shownAt) != day) DaySeparator(day)
-                Bubble(
-                    m, showName = isAll || group != null, contactName = { id -> names[id] ?: peers.firstOrNull { it.id == id }?.name },
+                val picked = m.mid in picks
+                Box { Bubble(
+                    m, onSelect = { focus.clearFocus(); emojis = false; toggle(m.mid) }, showName = isAll || group != null, contactName = { id -> names[id] ?: peers.firstOrNull { it.id == id }?.name },
                     reactions = reactions[m.mid].orEmpty(), myReaction = myReactions[m.mid],
                     onReply = { replyTo = m }, onPlay = onPlay, save = save, onView = { viewing = m.mid }, onDelete = { deleteOne = m },
                     onReact = { e -> svc?.messenger?.react(chat, m, e) },
                     // Expéditeur qui n'est pas dans mes contacts (« Tout le monde », groupe, inconnu) : on peut le bloquer d'ici.
                     onBlock = if (!m.mine && names[m.from] == null) ({ blockSender = m }) else null,
                 )
+                // Pendant la sélection, toucher n'importe où sur la ligne coche ou décoche (rien ne s'ouvre).
+                if (chosen.isNotEmpty()) Box(Modifier.matchParentSize().background(if (picked) Px.Accent.copy(alpha = 0.22f) else Color.Transparent, RoundedCornerShape(12.dp)).clickable { toggle(m.mid) }.padding(6.dp), contentAlignment = if (m.mine) Alignment.CenterStart else Alignment.CenterEnd) {
+                    Box(Modifier.size(26.dp).background(if (picked) Px.Accent else Px.Card, CircleShape), contentAlignment = Alignment.Center) { if (picked) Icon(Icons.Filled.Check, "Sélectionné", tint = Px.Bg, modifier = Modifier.size(18.dp)) }
+                } }
             }
             if (messages.isEmpty()) item {
                 Text(
@@ -516,6 +536,13 @@ fun ChatScreen(chat: String, onBack: (() -> Unit)?, onOpenContacts: () -> Unit, 
             dismissButton = { TextButton(onClick = { deleteOne = null }) { Text("Annuler", color = Px.Muted) } },
         )
     }
+    if (deletePicks && chosen.isNotEmpty()) AlertDialog(
+        onDismissRequest = { deletePicks = false }, containerColor = Px.Card,
+        title = { Text(if (chosen.size == 1) "Supprimer ce message ?" else "Supprimer ${chosen.size} messages ?", color = Color.White) },
+        text = { Column { Text("Sur ce téléphone seulement : les autres gardent les leurs. Les photos et les fichiers de ces messages sont supprimés aussi.", color = Px.Muted); NotFetchedWarning(chat, chosen.toSet()) } },
+        confirmButton = { TextButton(onClick = { val l = chosen; deletePicks = false; picks = emptySet(); Thread { db.deleteMessages(l) }.start() }) { Text("Supprimer", color = Px.Danger) } },
+        dismissButton = { TextButton(onClick = { deletePicks = false }) { Text("Annuler", color = Px.Muted) } },
+    )
     if (sosDialog) SosDialog { sosDialog = false }
     if (pollDialog) PollDialog({ pollDialog = false }) { q, o -> svc?.messenger?.sendPoll(chat, q, o) }
 }
@@ -538,7 +565,7 @@ private fun DaySeparator(day: String) {
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun Bubble(m: Message, showName: Boolean, contactName: (String) -> String?, reactions: List<String> = emptyList(), myReaction: String? = null, onReply: () -> Unit = {}, onReact: (String) -> Unit = {}, onBlock: (() -> Unit)? = null, onPlay: (String) -> Unit = {}, save: SaveActions, onView: () -> Unit, onDelete: () -> Unit) {
+private fun Bubble(m: Message, onSelect: () -> Unit, showName: Boolean, contactName: (String) -> String?, reactions: List<String> = emptyList(), myReaction: String? = null, onReply: () -> Unit = {}, onReact: (String) -> Unit = {}, onBlock: (() -> Unit)? = null, onPlay: (String) -> Unit = {}, save: SaveActions, onView: () -> Unit, onDelete: () -> Unit) {
     val ctx = LocalContext.current
     if (m.kind == Message.SYS) { Box(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.Center) { Text(m.body, color = Px.Muted, fontSize = 12.sp) }; return }
     val isSos = m.kind == Message.SOS
@@ -566,6 +593,7 @@ private fun Bubble(m: Message, showName: Boolean, contactName: (String) -> Strin
                 val item by androidx.compose.runtime.produceState<fr.proximo.app.core.MediaItem?>(null, m.mid) { value = withContext(Dispatchers.IO) { try { fr.proximo.app.core.Gallery.one(ctx, m.mid) } catch (e: Exception) { null } } }
                 item?.let { SaveMenuItems(listOf(it), save) { menu = false } }
             }
+            DropdownMenuItem(text = { Text("Sélectionner plusieurs") }, onClick = { menu = false; onSelect() })
             DropdownMenuItem(text = { Text("Supprimer", color = Px.Danger) }, onClick = {
                 menu = false
                 // Gros fichier que l'autre n'a pas encore : on prévient d'abord.

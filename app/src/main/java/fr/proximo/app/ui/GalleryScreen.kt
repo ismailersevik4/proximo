@@ -271,7 +271,7 @@ private fun DeleteMediaDialog(l: List<MediaItem>, close: (Boolean) -> Unit) {
             Text("${if (l.size == 1) "Il disparaît" else "Ils disparaissent"} aussi de la discussion, sur ce téléphone seulement. Ce que tu as enregistré sur le téléphone reste.", color = Px.Muted)
             for ((c, g) in l.filter { it.mine && it.cid != null }.groupBy { it.chat }) NotFetchedWarning(c, g.map { it.mid }.toSet())
         } },
-        confirmButton = { TextButton(onClick = { val mids = l.map { it.mid }; Thread { val db = Db.get(ctx); mids.forEach { db.deleteMessage(it) } }.start(); close(true) }) { Text("Supprimer", color = Px.Danger) } },
+        confirmButton = { TextButton(onClick = { val mids = l.map { it.mid }; Thread { Db.get(ctx).deleteMessages(mids) }.start(); close(true) }) { Text("Supprimer", color = Px.Danger) } },
         dismissButton = { TextButton(onClick = { close(false) }) { Text("Annuler", color = Px.Muted) } },
     )
 }
